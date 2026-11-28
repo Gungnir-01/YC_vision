@@ -1,0 +1,174 @@
+#include "tasks/auto_aim/detector.hpp"
+
+#include <opencv2/imgproc.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <iterator>
+#include <vector>
+
+#include "tools/logger.hpp"
+#include "tools/math_tools.hpp"
+#include "tools/yaml.hpp"
+
+// ============================================================================
+// Detector：不依赖神经网络的传统二值化装甲板检测
+//
+// 完整流程（每个箭头都对应下面一段代码）：
+//   BGR 图
+//    → 灰度 cv::cvtColor
+//    → 二值化 cv::threshold(threshold_)
+//    → 轮廓 cv::findContours(RETR_EXTERNAL)
+//    → 每个轮廓 cv::minAreaRect → Lightbar
+//    → 灯条几何过滤：角度/长宽比/最短长度
+//    → 灯条颜色：轮廓内 B/R 通道累加
+//    → 按中心 x 排序
+//    → 左右两两配对 → Armor
+//    → 装甲板几何过滤：宽长比/左右长度比/矩形误差
+//    → 大小板分类：ratio > big_armor_ratio_ ? big : small
+//    → 共用灯条去重
+//
+// 参数全部来自 configs/*.yaml 的 detector.*；yaml 里角度是“度”，
+// 构造函数里统一转成弧度，后面算法只用弧度。
+//
+// 这一层的输出只有 2D 信息；3D 距离/姿态由 Solver 完成。
+// ============================================================================
+
+namespace auto_aim
+{
+Detector::Detector(const std::string & config_path)
+{
+  const auto yaml = tools::load(config_path);
+  const auto detector = yaml["detector"];
+
+  threshold_ = tools::read<double>(detector, "threshold", 150.0);
+  max_angle_error_ = tools::deg2rad(tools::read<double>(detector, "max_angle_error", 45.0));
+  min_lightbar_ratio_ = tools::read<double>(detector, "min_lightbar_ratio", 1.5);
+  max_lightbar_ratio_ = tools::read<double>(detector, "max_lightbar_ratio", 20.0);
+  min_lightbar_length_ = tools::read<double>(detector, "min_lightbar_length", 8.0);
+
+  min_armor_ratio_ = tools::read<double>(detector, "min_armor_ratio", 1.0);
+  max_armor_ratio_ = tools::read<double>(detector, "max_armor_ratio", 5.0);
+  max_side_ratio_ = tools::read<double>(detector, "max_side_ratio", 1.5);
+  max_rectangular_error_ =
+    tools::deg2rad(tools::read<double>(detector, "max_rectangular_error", 25.0));
+  big_armor_ratio_ = tools::read<double>(detector, "big_armor_ratio", 3.0);
+
+  tools::logger()->info(
+    "[Detector] threshold={:.0f}, lightbar ratio=[{:.1f},{:.1f}], length>{:.1f}, armor "
+    "ratio=[{:.1f},{:.1f}], big_ratio>{:.1f}",
+    threshold_, min_lightbar_ratio_, max_lightbar_ratio_, min_lightbar_length_, min_armor_ratio_,
+    max_armor_ratio_, big_armor_ratio_);
+}
+
+std::list<Armor> Detector::detect(const cv::Mat & bgr_img)
+{
+  std::list<Armor> armors;
+  if (bgr_img.empty()) return armors;
+
+  // 步骤 1：灰度 + 阈值。灯条是画面里最亮的区域，阈值后应变成白色连通域。
+  // threshold 对曝光/增益非常敏感；换场地/改曝光后必须重新确认。
+  cv::Mat gray_img;
+  cv::cvtColor(bgr_img, gray_img, cv::COLOR_BGR2GRAY);
+
+  cv::Mat binary_img;
+  cv::threshold(gray_img, binary_img, threshold_, 255, cv::THRESH_BINARY);
+
+  // 步骤 2：只找外轮廓。灯条内部一般是实心白色区域，外轮廓足够。
+  std::vector<std::vector<cv::Point>> contours;
+  cv::findContours(binary_img, contours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_NONE);
+
+  std::list<Lightbar> lightbars;
+  std::size_t lightbar_id = 0;
+
+  // 步骤 3：轮廓 → 最小外接旋转矩形 → 灯条。
+  // 先用几何条件把明显不是灯条的东西（碎片、方框、圆形反光）过滤掉，
+  // 再做颜色判断，减少无意义的像素访问。
+  for (const auto & contour : contours) {
+    const cv::RotatedRect rotated_rect = cv::minAreaRect(contour);
+    Lightbar lightbar(rotated_rect, lightbar_id);
+    if (!check_geometry(lightbar)) continue;
+
+    // 颜色判断：在原始 BGR 图上累加轮廓像素的 B/R 通道。
+    // 蓝色灯条 B 通道更大，红色灯条 R 通道更大。
+    lightbar.color = classifier_.color(bgr_img, contour);
+    lightbars.push_back(lightbar);
+    ++lightbar_id;
+  }
+
+  // 步骤 4：按 x 排序。装甲板的左右灯条在图像中必然一左一右；
+  // 排序后只让“当前灯条”和它右边的灯条配对，避免左右颠倒和重复配对。
+  lightbars.sort([](const Lightbar & a, const Lightbar & b) { return a.center.x < b.center.x; });
+
+  for (auto left = lightbars.begin(); left != lightbars.end(); ++left) {
+    for (auto right = std::next(left); right != lightbars.end(); ++right) {
+      // 左右灯条必须同色；红蓝混配一定是误配对。
+      if (left->color != right->color) continue;
+
+      // 用两根灯条构造装甲板，并在构造函数里计算 ratio/side_ratio/rectangular_error。
+      Armor armor(*left, *right);
+      if (!check_geometry(armor)) continue;
+
+      // 大小板决定 PnP 的 3D 宽度：小板 135 mm，大板 230 mm。
+      armor.type = get_type(armor);
+      armors.push_back(armor);
+    }
+  }
+
+  // 步骤 5：共用灯条去重。
+  // 一个灯条可能同时和左右多个灯条组成多块“装甲板”；这些是同一目标的不同配对。
+  // 保留图像面积更小的那一块（通常更近、灯条更长、PnP 更可信）。
+  for (auto armor1 = armors.begin(); armor1 != armors.end(); ++armor1) {
+    for (auto armor2 = std::next(armor1); armor2 != armors.end(); ++armor2) {
+      const bool shares =
+        armor1->left.id == armor2->left.id || armor1->left.id == armor2->right.id ||
+        armor1->right.id == armor2->left.id || armor1->right.id == armor2->right.id;
+      if (!shares) continue;
+
+      const double area1 = static_cast<double>(cv::norm(armor1->left.center - armor1->right.center)) *
+                           std::max(armor1->left.length, armor1->right.length);
+      const double area2 = static_cast<double>(cv::norm(armor2->left.center - armor2->right.center)) *
+                           std::max(armor2->left.length, armor2->right.length);
+
+      if (area1 <= area2) {
+        armor2->duplicated = true;
+      } else {
+        armor1->duplicated = true;
+      }
+    }
+  }
+
+  armors.remove_if([](const Armor & armor) { return armor.duplicated; });
+  return armors;
+}
+
+bool Detector::check_geometry(const Lightbar & lightbar) const
+{
+  // 灯条应接近竖直：angle_error 越小越像灯条；
+  // 长宽比限制排除方形反光/碎片；最短长度排除远距离噪点。
+  const bool angle_ok = lightbar.angle_error < max_angle_error_;
+  const bool ratio_ok =
+    lightbar.ratio > min_lightbar_ratio_ && lightbar.ratio < max_lightbar_ratio_;
+  const bool length_ok = lightbar.length > min_lightbar_length_;
+  return angle_ok && ratio_ok && length_ok;
+}
+
+bool Detector::check_geometry(const Armor & armor) const
+{
+  // 装甲板级过滤：
+  //   ratio：两灯条中心距 / 灯条长度，太大/太小都不像标准装甲板；
+  //   side_ratio：左右灯条长度比，应接近 1；
+  //   rectangular_error：灯条方向和两灯条连线法向的偏差，判断“是不是一块矩形板”。
+  const bool ratio_ok = armor.ratio > min_armor_ratio_ && armor.ratio < max_armor_ratio_;
+  const bool side_ratio_ok = armor.side_ratio < max_side_ratio_;
+  const bool rectangular_error_ok = armor.rectangular_error < max_rectangular_error_;
+  return ratio_ok && side_ratio_ok && rectangular_error_ok;
+}
+
+ArmorType Detector::get_type(const Armor & armor) const
+{
+  // 经验阈值：大装甲板（230 mm）在图像里更“宽”，ratio 更大；
+  // 该阈值与相机距离/角度有关，换镜头/赛道后应结合实测调整。
+  return armor.ratio > big_armor_ratio_ ? ArmorType::big : ArmorType::small;
+}
+}  // namespace auto_aim

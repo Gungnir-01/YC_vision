@@ -1,0 +1,99 @@
+# ============================================================
+# 哨兵实车相机配置：海康机器人 MV-CS016-10UC + MVL-HF0628M-6MPE 6 mm
+#
+# 相机：MV-CS016-10UC（Sony IMX273, 1/2.9", 3.45 um, 1440x1080, BayerRG8）
+# 镜头：MVL-HF0628M-6MPE（6 mm 定焦，手动光圈/对焦，赛前锁死）
+# 视场角约 45.0°(H) x 34.6°(V)；fx=fy≈1739 px（6mm/3.45um，仅初始值）
+#
+# 使用前必须做：
+#   1. 安装海康 MVS Linux SDK（默认 /opt/MVS）
+#   2. cmake -S . -B build -DMVS_SDK_ROOT=/opt/MVS
+#   3. 用自家标定板重标内参/畸变，并标定相机->云台外参、云台->IMU 安装矩阵
+#
+# 本文件默认先让云台/IMU 走 Mock，便于单独验证相机链路；
+# 接电控/IMU 后把 gimbal.mock 改为 false、imu.name 改为 dm。
+# ============================================================
+enemy_color: blue
+
+camera:
+  name: hikrobot
+  exposure_ms: 2.0
+  gain: 0.0
+  hikrobot:
+    device_index: 0            # 多相机时用 serial_number 指定更可靠
+    serial_number: ""          # 例如 "00A12345678"，空表示按 device_index
+    width: 1440
+    height: 1080
+    fps: 120                   # CS016 全分辨率最高约 249 fps；NUC 上先跑 120
+    exposure_us: 2000          # 2 ms，锁死；根据场地调
+    gain_db: 0.0               # 先 0 dB，避免噪声
+    pixel_format: BayerRG8     # 彩色相机原生 Bayer；不要用 BGR8 浪费 USB3 带宽
+    timeout_ms: 1000
+    image_node_num: 4
+
+# 6 mm 镜头 + 3.45 um 像元的初始内参估计，仅用于跑通；必须重标。
+# 实车还要填相机->云台旋转/平移（下面是占位值，不能直接用于比赛）。
+transform:
+  camera_matrix: [1739.1304347826087, 0, 720.0, 0, 1739.1304347826087, 540.0, 0, 0, 1]
+  distort_coeffs: [0, 0, 0, 0, 0]
+  # 相机系(x右,y下,z前) -> 云台系(x前,y左,z上) 的“理想轴线”占位：
+  # 实车必须用标定板/工装测出真实安装旋转和平移，不能直接用这组。
+  R_camera2gimbal: [0, 0, 1, -1, 0, 0, 0, -1, 0]
+  t_camera2gimbal: [0, 0, 0]
+  R_gimbal2imubody: [1, 0, 0, 0, 1, 0, 0, 0, 1]
+
+detector:
+  threshold: 150
+  max_angle_error: 45
+  min_lightbar_ratio: 1.5
+  max_lightbar_ratio: 20.0
+  min_lightbar_length: 8
+  min_armor_ratio: 1.0
+  max_armor_ratio: 5.0
+  max_side_ratio: 1.5
+  max_rectangular_error: 25
+  big_armor_ratio: 3.0
+
+solver:
+  lightbar_length: 0.056
+  small_armor_width: 0.135
+  big_armor_width: 0.230
+  refine_pnp: true
+  max_reprojection_error_px: 20.0
+
+tracker:
+  battle_mode: 3v3
+  min_detect_count: 3
+  max_temp_lost_count: 15
+  association_radius: 1.0
+  accel_noise: 5.0
+  measurement_noise: 0.05
+  max_speed: 20.0
+
+aimer:
+  yaw_offset: 0.0
+  pitch_offset: 0.0
+  aim_delay: 0.02
+  auto_fire: true
+  first_tolerance: 3.0
+  second_tolerance: 2.0
+  judge_distance: 2.0
+
+gimbal:
+  mock: true                   # 接电控后改为 false
+  port: /dev/ttyUSB0
+  baud: 921600
+  angle_mode: absolute
+  mock_bullet_speed: 25.0
+
+imu:
+  name: mock                   # 接达妙 IMU 后改为 dm
+  port: /dev/ttyACM0
+  baud: 921600
+  mock_yaw_speed: 0.0
+
+debug:
+  show: false
+  log_level: info
+  max_frames: 0
+  log_interval: 1.0

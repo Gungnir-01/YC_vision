@@ -1,0 +1,274 @@
+# VM（Ubuntu 24.04）相机开发环境指南
+
+> 场景：只有一台 MV-CS016-10UC，步兵/哨兵同规格；暂时没有 NUC 上位机；开发机是 WSL，电脑上有 VMware + Ubuntu 24.04 虚拟机。
+>
+> 结论：**VM 可以作为临时“上位机”用来接相机、录数据、打磨传统视觉；但最终精度/实时性仍要在 NUC 原生 Ubuntu 上复测。**
+
+---
+
+## 1. 为什么用 VM，而不是继续在 WSL 里接相机？
+
+| 方案 | 相机接入 | 适合 |
+|---|---|---|
+| WSL + usbipd | USB/IP 转发 | 临时看画面；120 fps 带宽/延迟不稳 |
+| **VMware/VirtualBox + Ubuntu 24.04** | USB3 直通 | **采数据、调传统视觉、做静态实验** |
+| NUC 原生 Ubuntu | USB3 直插 | **最终部署、精度/实时性/动态测试** |
+
+你有 Ubuntu 24.04 VM，正好是 MVS 官方支持的系统版本，比 WSL 26.04 更稳。建议把 **VM 当作“相机开发机”**：
+
+```text
+Windows 宿主机
+  └─ VMware + Ubuntu 24.04 + MVS Linux 5.x
+       └─ USB3 直通 MV-CS016-10UC
+            ├─ MVS 客户端预览
+            ├─ camera_record_test 录数据
+            └─ sentry_main / offline_test 跑算法
+```
+
+---
+
+## 2. VM 软件与硬件设置
+
+### 2.1 VMware Workstation/Player
+
+1. 关闭 VM；
+2. 编辑虚拟机设置：
+   - **USB 控制器**：勾选 USB 3.1（或 USB 3.0/xHCI），不要只留 USB 2.0；
+   - 处理器：≥ 4 核（建议 8 核）；
+   - 内存：≥ 8 GB；
+   - 硬盘：≥ 40 GB（录像会占空间）；
+   - 3D 加速：可以关闭或保持默认，相机取图不依赖它；
+3. 启动 Ubuntu 24.04；
+4. 安装 VMware Tools / open-vm-tools：
+
+```bash
+sudo apt update
+sudo apt install -y open-vm-tools open-vm-tools-desktop
+```
+
+5. 确认系统：
+
+```bash
+lsb_release -a          # Ubuntu 24.04
+uname -m                # x86_64
+```
+
+### 2.2 宿主机准备
+
+- 关闭 Windows 上的 MVS 客户端（如果装了），避免占用相机；
+- 相机接笔记本 **USB3 口**，不要接 USB2 Hub；
+- 记下相机型号/序列号（MVS 里能看）。
+
+### 2.3 把相机接进 VM
+
+1. 相机插在宿主机 USB3 口；
+2. 在 VMware 菜单：`VM` → `Removable Devices` → 找到 `Hikrobot Camera` / `MV-CS016-10UC` → `Connect (Disconnect from Host)`；
+3. VM 内执行：
+
+```bash
+lsusb | grep -iE '2bdf|hikrobot|hikvision'
+```
+
+应看到 Hikrobot（VID 通常是 `2bdf`）。
+
+如果 VMware 菜单里看不到设备：
+
+- 确认 VM 的 USB 控制器是 USB 3.1；
+- 换一个 USB3 口；
+- 关闭宿主机 MVS 客户端/相机相关进程；
+- 重新插拔相机；
+- 更新 VMware Tools。
+
+---
+
+## 3. 在 Ubuntu 24.04 中安装 MVS
+
+版本选择：
+
+- 官网当前 **MVS Linux 5.x**（x86_64 完整包）优先；
+- 最低建议 4.6.1+；
+- 本项目代码已用 **MVS 4.1.2.2** 头/库编译通过，所以 API 不是问题；
+- 完整安装包路径默认 `/opt/MVS`。
+
+下载：[海康机器人下载中心](https://www.hikrobotics.com/cn/machinevision/service/download/?map%5Bmodule%3A%5B0%5D%5D)
+
+安装：
+
+```bash
+# 依赖
+sudo apt update
+sudo apt install -y build-essential cmake libopencv-dev
+
+# .deb
+sudo dpkg -i ./MVS-*.deb
+sudo apt-get -f install
+
+# .run
+# chmod +x ./MVS-*.run && sudo ./MVS-*.run
+
+# .tar.gz（以包内 install.sh 为准）
+# tar -xzf ./MVS-*.tar.gz && cd MVS-* && sudo ./install.sh
+```
+
+验证：
+
+```bash
+ls /opt/MVS/include/MvCameraControl.h
+ls /opt/MVS/lib/64/libMvCameraControl.so
+
+export LD_LIBRARY_PATH=/opt/MVS/lib/64:$LD_LIBRARY_PATH
+export MVCAM_COMMON_RUNENV=/opt/MVS/lib/64
+```
+
+建议写入 `~/.bashrc`。
+
+---
+
+## 4. 在 VM 里确认相机
+
+1. 打开 MVS 客户端（应用菜单或 `/opt/MVS/bin/MVS`，以实际安装为准）；
+2. 确认能枚举 MV-CS016-10UC、能预览；
+3. 设 `1440x1080`、`BayerRG8`、手动曝光、增益 0；
+4. 关闭 MVS 客户端（程序运行时相机会被独占）。
+
+如果 `lsusb` 能看到但 MVS 打不开：
+
+```bash
+# 确认当前用户组
+groups
+# 常见：video/plugdev
+sudo usermod -aG video,plugdev "$USER"
+# 重新登录后生效
+```
+
+MVS 安装包通常会装 udev 规则；如果仍被占用，先关闭宿主机/VM 内的 MVS 客户端。
+
+---
+
+## 5. 在 VM 里编译本仓库
+
+把代码放进 VM（任选一种）：
+
+```bash
+# A. 从 WSL/宿主拷贝
+scp -r ~/YC_vision user@vm-ip:~/YC_vision
+
+# B. VM 和宿主共享文件夹后复制
+# C. 如果仓库已推到 GitHub，直接 clone
+```
+
+编译：
+
+```bash
+cd ~/YC_vision
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DMVS_SDK_ROOT=/opt/MVS
+cmake --build build -j"$(nproc)"
+./scripts/check_env.sh
+```
+
+启动相机后日志应看到：
+
+```text
+[Hikrobot] MVS SDK version 5.x.x.x
+[Hikrobot] opened model='MV-CS016-10UC' ... 1440x1080 format=BayerRG8 ...
+```
+
+---
+
+## 6. 录数据与离线调传统视觉
+
+先录一段静态测试：
+
+```bash
+mkdir -p data
+# 步兵/哨兵相机同规格，录一份数据两边都能用；外参配置分别填
+./build/camera_record_test configs/infantry_hik.yaml data/capture_3m.avi 300 120
+# 或 configs/sentry_hik.yaml
+```
+
+如果 VM USB 直通不稳/丢帧，把 `configs/sentry_hik.yaml` 的 `fps` 降到 60，录制参数也用 60：
+
+```bash
+./build/camera_record_test configs/sentry_hik.yaml data/capture_3m_60.avi 300 60
+```
+
+建议数据集：
+
+- 2/3/4/5/6 m 静止靶；
+- 横向/纵向移动、远近变化；
+- 不同曝光/场地光；
+- 无目标负样本；
+- 步兵/哨兵共用同一台相机，所以检测/PnP 数据可以共用；**外参不同**。
+
+然后在 VM 或开发机跑离线：
+
+```bash
+./build/detector_video_test configs/sentry_hik.yaml data/capture_3m.avi 300
+./build/auto_aim_offline_test configs/sentry_hik.yaml data/capture_3m.avi 300
+```
+
+VM 里能直接看结果；也可以把 `data/` 拷回 WSL，用更强的开发环境调。
+
+---
+
+## 7. 步兵/哨兵共用一台相机的注意事项
+
+相机和镜头相同，所以：
+
+- **内参 `camera_matrix`、畸变 `distort_coeffs` 可以共用**（前提：同一镜头、对焦/光圈锁定后标定）；
+- **相机→云台外参 `R_camera2gimbal` / `t_camera2gimbal` 不能共用**：步兵/哨兵的安装位置和角度不同，必须在各自云台上标定；
+- **`R_gimbal2imubody` 不能共用**：哨兵才需要，按哨兵安装方向标定；
+- 配置分开：步兵 `configs/infantry_hik.yaml`、哨兵 `configs/sentry_hik.yaml`；算法代码完全共用（`tasks/auto_aim`）。
+
+在只有一个相机的情况下，建议：
+
+1. 先在 VM 上锁死镜头，标定一次内参，保存结果；
+2. 用同一套内参分别做步兵/哨兵的离线/台架实验；
+3. 等有各自云台后，再分别标定外参；
+4. 最终上车前在 NUC 上复测（VM 的 USB 直通延迟/带宽不代表实车）。
+
+---
+
+## 8. VM 的局限（必须知道）
+
+- USB3 直通经过虚拟化层，**带宽/延迟/稳定性不如 NUC 原生 USB3**；
+- 120~249 fps 全分辨率可能丢帧；先用 60 fps 调算法，再上 NUC 验证 120+；
+- VM 的时钟/调度有抖动，**不能作为端到端延迟/实弹精度的最终依据**；
+- 3D 加速/CPU 争用可能影响 OpenCV 处理速度；
+- 相机在宿主机与 VM 之间切换时，必须确保只有一个系统占用。
+
+结论：**VM 非常适合采数据 + 调传统视觉 + 做静态标定；最终部署和精度验收回 NUC。**
+
+---
+
+## 9. 如果 VMware USB 直通失败
+
+备选顺序：
+
+1. **VirtualBox**：安装 Extension Pack，启用 USB 3.0 (xHCI)，添加 Hikrobot USB 过滤器；宿主机用户加入 `vboxusers`。
+2. **Ubuntu 24.04 Live USB / 双系统**：直接原生 USB3，性能最好；不装双系统也可以用 U 盘启动临时采集。
+3. **Windows MVS 客户端录制**：如果 MVS 客户端支持保存图像/录像，录完拷到 VM/WSL；注意压缩/像素格式。
+4. 最后才是 WSL + usbipd（只建议临时看画面）。
+
+---
+
+## 10. 推荐执行清单
+
+```text
+[ ] VMware VM：Ubuntu 24.04，4~8 核，8 GB+，USB 3.1
+[ ] 安装 MVS Linux 5.x（完整包，/opt/MVS）
+[ ] 相机直通 VM，lsusb 看到 2bdf
+[ ] MVS 客户端预览 1440x1080 BayerRG8
+[ ] 编译 YC_vision -DMVS_SDK_ROOT=/opt/MVS
+[ ] camera_record_test 录 2/3/4/5/6 m 数据
+[ ] detector_video_test / auto_aim_offline_test 调传统视觉
+[ ] 标定内参（镜头锁死）
+[ ] 有云台后分别标步兵/哨兵外参
+[ ] 最终 NUC 原生 Ubuntu 复测
+```
+
+相关文档：
+
+- [MVS SDK 安装指南](MVS_SDK安装指南.md)
+- [代码阅读指南](代码阅读指南.md)
+- [待改进与精度提升](待改进与精度提升.md)

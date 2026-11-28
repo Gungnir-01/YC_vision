@@ -1,0 +1,99 @@
+# ============================================================
+# 哨兵自瞄配置（第一年，传统二值化视觉 + IMU 世界系预测）
+#
+# 注意：本文件是无硬件 Mock 配置；海康 MV-CS016-10UC 实车请用
+#       configs/sentry_hik.yaml。
+#
+# 默认 mock 可运行：
+#   ./build/sentry_main configs/sentry.yaml --frames=600
+#
+# 哨兵关键点：
+#   - imu.name=dm 时接达妙 IMU；imu.name=mock 时用恒等/匀速旋转
+#   - gimbal.angle_mode=absolute，命令为世界系绝对角度
+#   - transform.R_gimbal2imubody 必须按实车安装方向标定
+# ============================================================
+enemy_color: blue
+
+camera:
+  name: mock
+  exposure_ms: 2.0
+  gain: 16
+  usb:
+    device: /dev/video0
+    width: 1440
+    height: 1080
+    fps: 120
+    exposure: 100
+    gain: 16
+    auto_exposure: false
+  mock:
+    width: 1440
+    height: 1080
+    fps: 120
+    target_count: 1
+    min_distance: 1.5
+    max_distance: 3.0
+    motion_period: 4.0
+
+transform:
+  camera_matrix: [1818.3669452465165, 0, 751.06226574703498, 0, 1822.494494078506, 530.43671556112133, 0, 0, 1]
+  distort_coeffs: [-0.077944626599568856, 0.15447826031486889, -0.0025714394278524674, 0.00083016311301273629, 0]
+  R_camera2gimbal: [-0.0083195760046954614, 0.010498791137270739, 0.99991027599468041, -0.99960756138647755, -0.026835747568381807, -0.0080352891314148939, 0.026748978935305992, -0.99958472279097077, 0.010717933047771133]
+  t_camera2gimbal: [0.094969301833534511, 0.095006290298006682, 0.050987066291756609]
+  R_gimbal2imubody: [-1, 0, 0, 0, -1, 0, 0, 0, 1]
+
+detector:
+  threshold: 150
+  max_angle_error: 45
+  min_lightbar_ratio: 1.5
+  max_lightbar_ratio: 20.0
+  min_lightbar_length: 8
+  min_armor_ratio: 1.0
+  max_armor_ratio: 5.0
+  max_side_ratio: 1.5
+  max_rectangular_error: 25
+  big_armor_ratio: 3.0
+
+solver:
+  lightbar_length: 0.056
+  small_armor_width: 0.135
+  big_armor_width: 0.230
+  refine_pnp: true
+  max_reprojection_error_px: 20.0
+
+tracker:
+  battle_mode: 3v3
+  min_detect_count: 3
+  max_temp_lost_count: 15
+  association_radius: 1.0
+  accel_noise: 5.0
+  measurement_noise: 0.05
+  max_speed: 20.0
+
+aimer:
+  yaw_offset: 0.0
+  pitch_offset: 0.0
+  aim_delay: 0.02
+  auto_fire: true
+  first_tolerance: 3.0
+  second_tolerance: 2.0
+  judge_distance: 2.0
+
+gimbal:
+  mock: true
+  port: /dev/ttyUSB0
+  baud: 921600
+  angle_mode: absolute      # 哨兵使用 IMU 世界系绝对角度
+  mock_bullet_speed: 25.0
+
+imu:
+  name: mock                # 实车改为 dm
+  port: /dev/ttyACM0
+  baud: 921600
+  mock_yaw_speed: 0.0       # 可改为 0.5 观察代码路径；Mock 画面不随底盘转，精度验证需实车
+
+debug:
+  show: false
+  log_level: info
+  max_frames: 0
+  log_interval: 1.0

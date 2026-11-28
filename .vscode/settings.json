@@ -1,0 +1,15 @@
+{
+  "files.associations": {
+    "*.hpp": "cpp"
+  },
+  "C_Cpp.default.compilerPath": "/usr/bin/g++",
+  "C_Cpp.default.cppStandard": "c++17",
+  "C_Cpp.default.intelliSenseMode": "linux-gcc-x64",
+  "C_Cpp.default.compileCommands": "${workspaceFolder}/build/compile_commands.json",
+  "cmake.configureOnOpen": true,
+  "cmake.buildDirectory": "${workspaceFolder}/build",
+  "search.exclude": {
+    "**/build": true,
+    "**/logs": true
+  }
+}

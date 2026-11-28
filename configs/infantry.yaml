@@ -1,0 +1,98 @@
+# ============================================================
+# 步兵自瞄配置
+#
+# 默认 camera.name=mock、gimbal.mock=true，可直接无硬件运行：
+#   ./build/infantry_main configs/infantry.yaml --frames=600
+#
+# 接真实硬件时：
+#   - camera.name 改为 usb，并填好 camera.usb.*
+#   - gimbal.mock 改为 false，填好 gimbal.port/baud
+#   - transform.* 必须用自家相机重新标定，不能直接用下面的 demo 值
+# ============================================================
+enemy_color: blue
+
+camera:
+  name: mock                 # mock | usb | hikrobot | mindvision
+  exposure_ms: 2.0
+  gain: 16
+  usb:
+    device: /dev/video0
+    width: 1440
+    height: 1080
+    fps: 120
+    exposure: 100            # V4L2 曝光值，随相机型号不同，先用 v4l2-ctl 确认
+    gain: 16
+    auto_exposure: false     # 比赛必须锁曝光
+  mock:
+    width: 1440
+    height: 1080
+    fps: 120
+    target_count: 1
+    min_distance: 1.5        # m
+    max_distance: 3.0        # m
+    motion_period: 4.0       # s
+
+# 相机内参、相机->云台外参、云台->IMU 安装矩阵。
+# 下面数值来自同济 demo，仅用于跑通 Mock；实车必须重标定并改这里。
+transform:
+  camera_matrix: [1818.3669452465165, 0, 751.06226574703498, 0, 1822.494494078506, 530.43671556112133, 0, 0, 1]
+  distort_coeffs: [-0.077944626599568856, 0.15447826031486889, -0.0025714394278524674, 0.00083016311301273629, 0]
+  R_camera2gimbal: [-0.0083195760046954614, 0.010498791137270739, 0.99991027599468041, -0.99960756138647755, -0.026835747568381807, -0.0080352891314148939, 0.026748978935305992, -0.99958472279097077, 0.010717933047771133]
+  t_camera2gimbal: [0.094969301833534511, 0.095006290298006682, 0.050987066291756609]
+  R_gimbal2imubody: [-1, 0, 0, 0, -1, 0, 0, 0, 1]
+
+detector:
+  threshold: 150
+  max_angle_error: 45        # deg
+  min_lightbar_ratio: 1.5
+  max_lightbar_ratio: 20.0
+  min_lightbar_length: 8     # px
+  min_armor_ratio: 1.0
+  max_armor_ratio: 5.0
+  max_side_ratio: 1.5
+  max_rectangular_error: 25  # deg
+  big_armor_ratio: 3.0
+
+solver:
+  lightbar_length: 0.056     # m
+  small_armor_width: 0.135   # m
+  big_armor_width: 0.230     # m
+  refine_pnp: true
+  max_reprojection_error_px: 20.0
+
+tracker:
+  battle_mode: 1v1           # 1v1 | 3v3
+  min_detect_count: 3
+  max_temp_lost_count: 15
+  association_radius: 1.0    # m
+  accel_noise: 5.0           # m/s^2
+  measurement_noise: 0.05    # m
+  max_speed: 20.0            # m/s
+
+aimer:
+  yaw_offset: 0.0            # deg
+  pitch_offset: 0.0          # deg
+  aim_delay: 0.02            # s，检测+处理+通信延迟估计
+  auto_fire: true
+  first_tolerance: 3.0       # deg，近距离
+  second_tolerance: 2.0      # deg，远距离
+  judge_distance: 2.0        # m
+
+gimbal:
+  mock: true
+  port: /dev/ttyUSB0
+  baud: 921600
+  angle_mode: relative       # 步兵默认相对角度；下位机加当前云台角
+  mock_bullet_speed: 25.0
+
+imu:
+  name: mock                 # 步兵不使用 IMU；保留配置便于共用代码
+  port: /dev/ttyACM0
+  baud: 921600
+  mock_yaw_speed: 0.0        # rad/s
+
+debug:
+  show: false
+  log_level: info
+  max_frames: 0              # 0 = 无限；命令行 --frames 可覆盖
+  log_interval: 1.0          # s

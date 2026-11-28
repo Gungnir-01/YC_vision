@@ -1,0 +1,3 @@
+# clangd 配置：让 clangd 也读取 CMake 生成的编译数据库
+CompileFlags:
+  CompilationDatabase: build

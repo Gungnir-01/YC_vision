@@ -1,0 +1,38 @@
+// io/command.hpp — 视觉与下位机之间的命令/状态定义（不依赖串口实现）
+#ifndef IO__COMMAND_HPP
+#define IO__COMMAND_HPP
+
+#include <cstdint>
+
+namespace io
+{
+enum class GimbalMode
+{
+  IDLE = 0,       // 空闲，下位机手动
+  AUTO_AIM = 1,   // 自瞄
+  SMALL_BUFF = 2, // 小能量机关（预留）
+  BIG_BUFF = 3    // 大能量机关（预留）
+};
+
+struct GimbalState
+{
+  GimbalMode mode = GimbalMode::IDLE;
+  double yaw = 0.0;          // rad, 左正
+  double pitch = 0.0;        // rad, 下正
+  double yaw_vel = 0.0;      // rad/s
+  double pitch_vel = 0.0;    // rad/s
+  double bullet_speed = 25.0; // m/s
+  std::uint16_t bullet_count = 0;
+};
+
+// control=false 时下位机切手动；fire 只在 control=true 时有意义
+struct Command
+{
+  bool control = false;
+  bool fire = false;
+  double yaw = 0.0;    // rad，含义由 gimbal.angle_mode 决定（absolute/relative）
+  double pitch = 0.0;  // rad，下正
+};
+}  // namespace io
+
+#endif  // IO__COMMAND_HPP

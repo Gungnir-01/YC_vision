@@ -1,0 +1,42 @@
+// tasks/auto_aim/aimer.hpp — 决策器：提前量、弹道、开火判定
+//
+// 预测目标未来位置 -> 解无阻力弹道 -> 期望 yaw/pitch -> 绝对/相对角命令。
+// 开火要求：目标本帧有效(updated)、auto_fire、弹道可解、命令角误差在
+// 近/远距离容差内。无目标/不可解时 control=false，下位机回手动。
+#ifndef AUTO_AIM__AIMER_HPP
+#define AUTO_AIM__AIMER_HPP
+
+#include <list>
+#include <string>
+
+#include "io/command.hpp"
+#include "tasks/auto_aim/target.hpp"
+#include "tasks/auto_aim/transform.hpp"
+
+namespace auto_aim
+{
+class Aimer
+{
+public:
+  explicit Aimer(const std::string & config_path);
+
+  // 无目标/弹道无解时返回 control=false，下位机切手动
+  io::Command aim(
+    const std::list<Target> & targets, const io::GimbalState & state,
+    const Transform & transform) const;
+
+private:
+  double yaw_offset_ = 0.0;   // rad
+  double pitch_offset_ = 0.0; // rad
+  double aim_delay_ = 0.02;   // s
+
+  bool auto_fire_ = true;
+  double first_tolerance_ = 0.0;   // rad
+  double second_tolerance_ = 0.0;  // rad
+  double judge_distance_ = 2.0;    // m
+
+  bool relative_angles_ = false;
+};
+}  // namespace auto_aim
+
+#endif  // AUTO_AIM__AIMER_HPP
