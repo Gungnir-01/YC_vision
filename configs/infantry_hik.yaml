@@ -53,6 +53,7 @@ detector:
   min_lightbar_ratio: 1.5
   max_lightbar_ratio: 20.0
   min_lightbar_length: 8
+  min_lightbar_area: 0        # px^2，0=不启用；反光/装订环误检时可试 30~80
   min_armor_ratio: 1.0
   max_armor_ratio: 5.0
   max_side_ratio: 1.5
