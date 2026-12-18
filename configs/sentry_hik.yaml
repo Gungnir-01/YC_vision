@@ -10,8 +10,10 @@
 #   2. cmake -S . -B build -DMVS_SDK_ROOT=/opt/MVS
 #   3. 用自家标定板重标内参/畸变，并标定相机->云台外参、云台->IMU 安装矩阵
 #
-# 本文件默认先让云台/IMU 走 Mock，便于单独验证相机链路；
-# 接电控/IMU 后把 gimbal.mock 改为 false、imu.name 改为 dm。
+# 本文件默认让云台走 Mock（Gimbal Mock 时 IMU 源返回恒等姿态），便于单独验证相机链路；
+# 接电控后把 gimbal.mock 改为 false；imu.name 已默认 seasky（下位机 C 板 IMU）。
+# WDU 哨兵云台协议已配为 gimbal.protocol=seasky + angle_mode=relative；
+# 控制权在下位机 SWB（下拨且 SWA 使能后上位机才进入自瞄）。
 # ============================================================
 enemy_color: blue
 
@@ -40,6 +42,8 @@ transform:
   # 实车必须用标定板/工装测出真实安装旋转和平移，不能直接用这组。
   R_camera2gimbal: [0, 0, 1, -1, 0, 0, 0, -1, 0]
   t_camera2gimbal: [0, 0, 0]
+  # C 板 IMU 与云台正向安装，q_C 会在 Gimbal 内按 README 转成云台 ROS 系；
+  # 若改用达妙 IMU，需要重新标定这个安装矩阵。
   R_gimbal2imubody: [1, 0, 0, 0, 1, 0, 0, 0, 1]
 
 detector:
@@ -79,17 +83,25 @@ aimer:
   first_tolerance: 3.0
   second_tolerance: 2.0
   judge_distance: 2.0
+  air_resistance_k: 0.016    # 1/s，线性阻力；Climber/RMCV 经验初值，必须实测标定；0=真空
+  air_temperature_c: 20.0          # degC，当前赛场温度（启动时读取）
+  air_pressure_kpa: 101.325        # kPa，当前赛场气压
+  air_reference_temperature_c: 20.0     # k_ref 标定时的参考温度
+  air_reference_pressure_kpa: 101.325   # k_ref 标定时的参考气压
 
 gimbal:
   mock: true                   # 接电控后改为 false
-  port: /dev/ttyUSB0
-  baud: 921600
-  angle_mode: absolute
+  protocol: seasky             # WDU-Y-Crane-Sentry 下位机；步兵/同济电控用 sp
+  port: /dev/ttyACM0           # 下位机 USB VCP；建议用 udev/by-id 固定，避免 ttyACM 编号漂移
+  baud: 921600                 # VCP 下波特率不生效
+  angle_mode: relative         # WDU 下位机按相对增量消费 0x0001 yaw，必须 relative
+  link_timeout_ms: 500         # 超过该时间没有合法 0x0002 状态帧则回落 IDLE
   mock_bullet_speed: 25.0
 
 imu:
-  name: mock                   # 接达妙 IMU 后改为 dm
-  port: /dev/ttyACM0
+  name: seasky                 # 下位机 0x0002 姿态；dm=达妙 IMU；mock=模拟
+  # 以下串口配置仅 imu.name=dm 时使用；必须与下位机 gimbal.port 不同
+  port: /dev/ttyACM1
   baud: 921600
   mock_yaw_speed: 0.0
 

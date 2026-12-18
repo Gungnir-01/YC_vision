@@ -8,9 +8,13 @@
 #   ./build/sentry_main configs/sentry.yaml --frames=600
 #
 # 哨兵关键点：
-#   - imu.name=dm 时接达妙 IMU；imu.name=mock 时用恒等/匀速旋转
-#   - gimbal.angle_mode=absolute，命令为世界系绝对角度
-#   - transform.R_gimbal2imubody 必须按实车安装方向标定
+#   - 默认 imu.name=seasky：使用 WDU 下位机 0x0002 的 C 板 EKF 姿态（200 Hz，到达时间插值）
+#   - imu.name=dm 可改接达妙 IMU；imu.name=mock 仅用于无硬件模拟
+#   - WDU-Y-Crane-Sentry 下位机走 Seasky 协议，0x0001 的 yaw 是“相对当前姿态的增量”，
+#     所以 gimbal.protocol=seasky 必须配合 gimbal.angle_mode=relative
+#   - 控制权在下位机：SWB 下拨（ros_ctrl_active=1）上位机才进入自瞄
+#   - R_gimbal2imubody：C 板与云台正向安装时为 I；换用达妙 IMU 时需重新标定
+#   - 注意：下位机姿态是 C 板 RFU 坐标，Gimbal 内部会按 README 转成云台 ROS 系
 # ============================================================
 enemy_color: blue
 
@@ -40,7 +44,7 @@ transform:
   distort_coeffs: [-0.077944626599568856, 0.15447826031486889, -0.0025714394278524674, 0.00083016311301273629, 0]
   R_camera2gimbal: [-0.0083195760046954614, 0.010498791137270739, 0.99991027599468041, -0.99960756138647755, -0.026835747568381807, -0.0080352891314148939, 0.026748978935305992, -0.99958472279097077, 0.010717933047771133]
   t_camera2gimbal: [0.094969301833534511, 0.095006290298006682, 0.050987066291756609]
-  R_gimbal2imubody: [-1, 0, 0, 0, -1, 0, 0, 0, 1]
+  R_gimbal2imubody: [1, 0, 0, 0, 1, 0, 0, 0, 1]  # 下位机 C 板与云台正向安装；换 DM IMU 需重标
 
 detector:
   threshold: 150
@@ -79,19 +83,27 @@ aimer:
   first_tolerance: 3.0
   second_tolerance: 2.0
   judge_distance: 2.0
+  air_resistance_k: 0.0      # 1/s，线性阻力；0=真空；实车按弹道标定
+  air_temperature_c: 20.0          # degC，当前赛场温度（启动时读取）
+  air_pressure_kpa: 101.325        # kPa，当前赛场气压
+  air_reference_temperature_c: 20.0     # k_ref 标定时的参考温度
+  air_reference_pressure_kpa: 101.325   # k_ref 标定时的参考气压
 
 gimbal:
   mock: true
-  port: /dev/ttyUSB0
-  baud: 921600
-  angle_mode: absolute      # 哨兵使用 IMU 世界系绝对角度
+  protocol: seasky          # WDU-Y-Crane-Sentry 下位机；步兵/同济电控用 sp
+  port: /dev/ttyACM0        # 下位机 USB VCP，Linux 通常为 ttyACM*；建议用 udev/by-id 固定
+  baud: 921600              # VCP 下波特率不生效；保留与下位机协议文档一致
+  angle_mode: relative      # 下位机把 0x0001 的 yaw 当相对增量，必须 relative
+  link_timeout_ms: 500      # 超过该时间没有合法 0x0002 状态帧则回落 IDLE
   mock_bullet_speed: 25.0
 
 imu:
-  name: mock                # 实车改为 dm
-  port: /dev/ttyACM0
+  name: seasky              # 默认用下位机 0x0002 姿态；mock=模拟；dm=达妙 IMU
+  # 以下串口配置仅 imu.name=dm 时使用；必须与下位机 gimbal.port 不同
+  port: /dev/ttyACM1
   baud: 921600
-  mock_yaw_speed: 0.0       # 可改为 0.5 观察代码路径；Mock 画面不随底盘转，精度验证需实车
+  mock_yaw_speed: 0.0       # 仅 imu.name=mock 时使用
 
 debug:
   show: false

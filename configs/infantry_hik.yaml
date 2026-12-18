@@ -84,9 +84,15 @@ aimer:
   first_tolerance: 3.0
   second_tolerance: 2.0
   judge_distance: 2.0
+  air_resistance_k: 0.016    # 1/s，线性阻力；Climber/RMCV 经验初值，必须实测标定；0=真空
+  air_temperature_c: 20.0          # degC，当前赛场温度（启动时读取）
+  air_pressure_kpa: 101.325        # kPa，当前赛场气压
+  air_reference_temperature_c: 20.0     # k_ref 标定时的参考温度
+  air_reference_pressure_kpa: 101.325   # k_ref 标定时的参考气压
 
 gimbal:
   mock: true                   # 接电控后改为 false
+  protocol: sp                 # 同济 SP 协议
   port: /dev/ttyUSB0
   baud: 921600
   angle_mode: relative       # 步兵默认相对角度

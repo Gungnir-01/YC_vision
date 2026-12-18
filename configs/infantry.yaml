@@ -78,9 +78,15 @@ aimer:
   first_tolerance: 3.0       # deg，近距离
   second_tolerance: 2.0      # deg，远距离
   judge_distance: 2.0        # m
+  air_resistance_k: 0.0      # 1/s，线性阻力；0=真空；实车按弹道标定
+  air_temperature_c: 20.0          # degC，当前赛场温度（启动时读取）
+  air_pressure_kpa: 101.325        # kPa，当前赛场气压
+  air_reference_temperature_c: 20.0     # k_ref 标定时的参考温度
+  air_reference_pressure_kpa: 101.325   # k_ref 标定时的参考气压
 
 gimbal:
   mock: true
+  protocol: sp               # 同济 SP 协议
   port: /dev/ttyUSB0
   baud: 921600
   angle_mode: relative       # 步兵默认相对角度；下位机加当前云台角
