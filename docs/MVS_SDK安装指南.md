@@ -150,7 +150,7 @@ Hikrobot MVS SDK found
 
 - `camera.name: hikrobot`
 - `gimbal.mock: true`
-- `imu.name: mock`
+- `imu.name: seasky`（`gimbal.mock: true` 时姿态为恒等；接实车需 `gimbal.mock: false`）
 
 先只验证相机：
 
@@ -276,7 +276,7 @@ NUC 原生 Ubuntu 22.04/24.04
   → cmake -DMVS_SDK_ROOT=/opt/MVS
   → MVS 客户端预览，关闭客户端
   → camera_record_test / sentry_main 验证取图
-  → 关 gimbal.mock、开 imu.name=dm
+  → 关 gimbal.mock、确认 imu.name=seasky（下位机 IMU；达妙可选 dm）
   → 标定内参/外参
 ```
 

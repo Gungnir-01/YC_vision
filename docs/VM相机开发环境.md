@@ -175,7 +175,64 @@ cmake --build build -j"$(nproc)"
 
 ---
 
-## 6. 录数据与离线调传统视觉
+## 6. 实时识别（不接云台/IMU）
+
+相机能在 VM 里出图、仓库编译通过后，可以直接跑主程序做实时识别：
+
+```bash
+# 步兵：云台走 Mock（IMU 为恒等姿态），只验证相机 + 检测/解算/跟踪/瞄准
+./build/infantry_main configs/infantry_hik.yaml --display
+
+# 哨兵：云台走 Mock（IMU 源为下位机 seasky，但 Mock 云台时返回恒等姿态）
+./build/sentry_main configs/sentry_hik.yaml --display
+```
+
+当前 `infantry_hik.yaml` / `sentry_hik.yaml` 默认：
+
+```yaml
+gimbal:
+  mock: true
+imu:
+  name: seasky   # 下位机 C 板 IMU；Mock 云台时返回恒等姿态
+```
+
+所以：
+
+- 相机：**真实 Hikrobot 相机**；
+- 云台：Mock，只记录命令，不真的转；
+- IMU：下位机 C 板姿态源，但 Mock 云台下为恒等姿态，不参与转动补偿；
+- 窗口：显示检测框、距离、重投影、命令角和 fire；
+- 终端：每秒打印 fps/检测数/目标状态/延迟。
+
+按 `Ctrl-C` 退出（`tools::Exiter` 会处理 SIGINT）。
+
+如果无法弹出窗口：
+
+```bash
+echo $DISPLAY          # 应为 :0 之类
+sudo apt install -y libopencv-dev
+```
+
+仍不行就说明 VM 没跑桌面会话，或当前是 SSH/headless；可以先用日志确认识别是否工作，或者用 `--display` 之外的离线工具。
+
+### 实时识别能验证什么
+
+- 真实相机取图、BayerRG8→BGR、曝光/增益；
+- Detector 在真实光照/反光下的检出/误检；
+- Solver 的真实 PnP 距离/重投影；
+- Tracker 的实时锁定；
+- Aimer 输出（但云台 Mock 不会跟随，fire 可能不触发）。
+
+### 实时识别不能验证什么
+
+- 真实云台跟随/PID；
+- 真实 IMU 旋转补偿；
+- 端到端延迟/实弹命中；
+- VM USB 直通的实时性不代表 NUC。
+
+这些仍要等 NUC/实车。
+
+## 7. 录数据与离线调传统视觉
 
 先录一段静态测试：
 
@@ -211,13 +268,13 @@ VM 里能直接看结果；也可以把 `data/` 拷回 WSL，用更强的开发�
 
 ---
 
-## 7. 步兵/哨兵共用一台相机的注意事项
+## 8. 步兵/哨兵共用一台相机的注意事项
 
 相机和镜头相同，所以：
 
 - **内参 `camera_matrix`、畸变 `distort_coeffs` 可以共用**（前提：同一镜头、对焦/光圈锁定后标定）；
 - **相机→云台外参 `R_camera2gimbal` / `t_camera2gimbal` 不能共用**：步兵/哨兵的安装位置和角度不同，必须在各自云台上标定；
-- **`R_gimbal2imubody` 不能共用**：哨兵才需要，按哨兵安装方向标定；
+- **`R_gimbal2imubody` 不能共用**：下位机 C 板正向安装时为单位阵；改用达妙 IMU 时按哨兵安装方向标定；
 - 配置分开：步兵 `configs/infantry_hik.yaml`、哨兵 `configs/sentry_hik.yaml`；算法代码完全共用（`tasks/auto_aim`）。
 
 在只有一个相机的情况下，建议：
@@ -229,7 +286,7 @@ VM 里能直接看结果；也可以把 `data/` 拷回 WSL，用更强的开发�
 
 ---
 
-## 8. VM 的局限（必须知道）
+## 9. VM 的局限（必须知道）
 
 - USB3 直通经过虚拟化层，**带宽/延迟/稳定性不如 NUC 原生 USB3**；
 - 120~249 fps 全分辨率可能丢帧；先用 60 fps 调算法，再上 NUC 验证 120+；
@@ -241,7 +298,7 @@ VM 里能直接看结果；也可以把 `data/` 拷回 WSL，用更强的开发�
 
 ---
 
-## 9. 如果 VMware USB 直通失败
+## 10. 如果 VMware USB 直通失败
 
 备选顺序：
 
@@ -252,7 +309,7 @@ VM 里能直接看结果；也可以把 `data/` 拷回 WSL，用更强的开发�
 
 ---
 
-## 10. 推荐执行清单
+## 11. 推荐执行清单
 
 ```text
 [ ] VMware VM：Ubuntu 24.04，4~8 核，8 GB+，USB 3.1
@@ -270,5 +327,6 @@ VM 里能直接看结果；也可以把 `data/` 拷回 WSL，用更强的开发�
 相关文档：
 
 - [MVS SDK 安装指南](MVS_SDK安装指南.md)
+- [传统视觉打磨 SOP](传统视觉打磨SOP.md)
 - [代码阅读指南](代码阅读指南.md)
 - [待改进与精度提升](待改进与精度提升.md)

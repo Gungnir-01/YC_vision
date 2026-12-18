@@ -2,10 +2,14 @@
 
 RoboMaster 第一年视觉系统（步兵 + 哨兵共用一套代码）。
 
-本仓库按照工作区 `开发文档.md` 落地同济 SuperPower 四层架构，并完成 **Step 1 骨架 + 阶段一传统二值化视觉自瞄闭环**。默认使用 Mock 相机 / 串口 / IMU，无需硬件即可运行；真实 USB 相机、**海康 MV-CS016-10UC 工业相机**、串口和达妙 IMU 代码已接入，切换 yaml 即可。
+本仓库按照工作区 `开发文档.md` 落地同济 SuperPower 四层架构，并完成 **Step 1 骨架 + 阶段一传统二值化视觉自瞄闭环**。默认使用 Mock 相机 / 串口 / IMU，无需硬件即可运行；真实 USB 相机、**海康 MV-CS016-10UC 工业相机**、串口和达妙/下位机 IMU 代码已接入，切换 yaml 即可。哨兵下位机 **WDU-Y-Crane-Sentry** 的 Seasky 串口与 C 板 EKF 姿态接口已接入（步兵仍用同济 SP 协议）。
 
 > 文档索引：
+> - [WDU 哨兵上下位机联调](<docs/WDU哨兵上下位机联调.md>)：Seasky 帧格式、模式/角度映射、SWB 控制权、安全边界与上电步骤
+> - [传统视觉打磨 SOP](<docs/传统视觉打磨SOP.md>)：每天具体做什么、怎么判断变好了
+> - [无相机阶段行动清单](<docs/无相机阶段行动清单.md>)：相机接不上时，怎样继续提升赛场竞争力
 > - [代码阅读指南](<docs/代码阅读指南.md>)：按顺序理解检测/解算/跟踪/瞄准
+> - [弹道模型与空气阻力](<docs/弹道模型与空气阻力.md>)：线性阻力公式、k 标定、测试与后续升级
 > - [待改进与精度提升](<docs/待改进与精度提升.md>)：量化指标、P0/P1/P2 路线
 > - [MVS SDK 安装指南](<docs/MVS_SDK安装指南.md>)：海康相机环境从零安装与排查
 > - [VM 相机开发环境](<docs/VM相机开发环境.md>)：没有 NUC 时用 VMware Ubuntu 24.04 接相机采数据
@@ -74,7 +78,8 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 
 | 测试 | 结果 |
 |---|---|
-| `unit_test` | PASS（YAML/format/数学/四元数/EKF/弹道/CRC/Transform/版本） |
+| `unit_test` | PASS（YAML/format/数学/四元数/EKF/真空+阻力弹道/CRC（含 WDU CRC8/CRC16-Modbus）/Transform/版本） |
+| `wdu_sentry_link_test` | PASS（下位机固定基准帧编解码/流解析/模式映射/姿态转换与插值/伪终端收发与断链超时） |
 | `pipeline_test` 120 帧 | 检出率 100%，重投影 0.104 px，PnP 相对距离误差 0.36%，第 2 帧锁定，fire 正常触发（目标靠近中心时） |
 | `infantry_mock` 300 帧 | PASS |
 | `sentry_mock` 300 帧 | PASS |
@@ -96,28 +101,29 @@ tasks/auto_aim/        功能层： 识别器/分类器/估计器/决策器/坐�
   transform.*          坐标变换（步兵云台角 / 哨兵 IMU 四元数）
   target.*             世界系 6 维匀速 EKF
   tracker.*            单目标关联 + lost/tracking/temp_lost 状态机
-  aimer.*              决策器：提前量、弹道、开火判定
+  aimer.*              决策器：提前量、线性阻力弹道、开火判定
 io/                    硬件抽象层
   camera.*             采集线程 + 丢旧留新队列
   mock_camera.*        合成装甲板画面
   usb_camera.*         OpenCV V4L2 相机
   hikrobot_camera.*    海康 USB3 工业相机（MVS SDK，MV-CS016-10UC）
   serial.*             POSIX termios 串口
-  gimbal.*             SP 协议 + CRC16 + Mock
-  imu.*                Mock / 达妙 DM IMU + 时间插值
+  gimbal.*             SP / WDU Seasky 双协议 + CRC + Mock
+  wdu_sentry_protocol.* WDU 哨兵 Seasky 编解码与流式解析
+  imu.*                Mock / 达妙 DM IMU / 下位机 Seasky IMU + 时间插值
 tools/                 工具层
   yaml.*               轻量 YAML 子集解析器
   format.*             C++17 {} 格式化
   logger.*             控制台 + 文件日志
   math_tools.*         四元数、欧拉角、球坐标
   extended_kalman_filter.*
-  trajectory.*         无空气阻力弹道
-  crc.*                CRC16（同济兼容）
+  trajectory.*         线性空气阻力/真空统一弹道
+  crc.*                CRC16（同济 SP）/ CRC8 + CRC16-Modbus（WDU Seasky）
   thread_safe_queue.hpp
   img_tools.* / exiter.* / version.*
 configs/               infantry.yaml / infantry_hik.yaml / sentry.yaml / sentry_hik.yaml
-docs/                  代码阅读指南 / 精度提升文档 / MVS SDK 安装指南 / VM 相机开发环境
-tests/                 unit_test / pipeline_test / detector_video_test / auto_aim_offline_test / camera_record_test
+docs/                  打磨 SOP / 无相机行动 / 代码阅读 / 精度提升 / MVS SDK / VM 相机环境 / WDU 联调
+tests/                 unit_test / pipeline_test / wdu_sentry_link_test / detector_video_test / auto_aim_offline_test / camera_record_test / visualize_video
 docs/                  精度提升与待改进文档
 scripts/check_env.sh   环境检查
 .vscode/               VS Code C/C++ IntelliSense 配置
@@ -132,8 +138,8 @@ scripts/check_env.sh   环境检查
     → Detector: 灰度/二值化/轮廓/灯条/配对 → list<Armor>
     → Solver:  IPPE + refineLM → 相机系→云台系→世界系
     → Tracker: 敌方颜色过滤、关联、EKF 状态机 → list<Target>
-    → Aimer:   预测+弹道+当前姿态 → Command(control/fire/yaw/pitch)
-    → Gimbal:  CRC16 打包发送（Mock 记录）
+    → Aimer:   预测+线性阻力弹道+当前姿态 → Command(control/fire/yaw/pitch)
+    → Gimbal:  按 gimbal.protocol 选择 SP 或 WDU Seasky 打包发送（Mock 记录）
 ```
 
 ---
@@ -144,12 +150,16 @@ scripts/check_env.sh   环境检查
 - **云台系**：x 前、y 左、z 上。
 - **世界系**：z 上；原点为云台旋转中心/机器人初始位置。静止目标在世界系中不动。
 - **yaw**：左正（绕 +z 逆时针）；**pitch**：下正（命令与云台状态统一）。
-- **弹道** `Trajectory::pitch`：抬头为正；命令 pitch 下正，所以 `pitch = -trajectory.pitch`（绝对模式）或取相对差值（相对模式）。
+- **弹道** `Trajectory::pitch`：抬头为正；命令 pitch 下正，所以 `pitch = -trajectory.pitch`（绝对模式）或取相对差值（相对模式）。`air_resistance_k` 是**参考环境**下的 `k_ref`（1/s，0=真空）；代码按当前 `air_temperature_c`、`air_pressure_kpa` 算干空气密度并修正为实际 `k_eff`，详见 [弹道模型与空气阻力](<docs/弹道模型与空气阻力.md>)。
 - 哨兵：`R_gimbal2world = R_gimbal2imubody^T * R_imubody2world * R_gimbal2imubody`。
 - 步兵：`R_gimbal2world = Rz(yaw) * Ry(pitch)`；没有 IMU，底盘旋转无法补偿，属于阶段二升级点。
-- **任务视角**：哨兵在世界系做 EKF，再把预测点按当前姿态算成命令；步兵使用相对角度，避免没有 IMU 时的绝对角漂移。
+- **任务视角**：哨兵在世界系做 EKF，再把预测点按当前姿态算成命令；步兵没有 IMU，用相对角度避免绝对角漂移。WDU 哨兵虽然在世界系预测，但下位机 `0x0001` 只接受相对增量，因此命令也用 relative。
 
-### 串口协议（SP，需和电控核对）
+### 串口协议
+
+`gimbal.protocol` 选择下位机协议：`sp`（默认，步兵/同济电控）或 `seasky`（WDU-Y-Crane-Sentry 哨兵）。两种协议的帧格式、CRC 和角度语义完全不同，不能混用。
+
+#### SP 协议（步兵）
 
 小端、`#pragma pack(1)`，CRC16 覆盖除 `crc16` 外全部字节（算法：reflected poly 0x8408，init 0xFFFF）。
 
@@ -177,10 +187,21 @@ scripts/check_env.sh   环境检查
 | crc16 | uint16 | 校验 |
 
 `gimbal.angle_mode`：
-- `absolute`（哨兵默认）：yaw/pitch 为世界系绝对角，下位机用 IMU 跟踪。
-- `relative`（步兵默认）：yaw/pitch 为相对当前姿态的增量，下位机做 `当前角 + 命令`。
+- `relative`（步兵默认，也是 WDU 哨兵的强制值）：yaw/pitch 为相对当前姿态的增量，下位机做 `当前角 + 命令`；下位机把收到的 yaw 叠加到 `YawTotalAngle`。
+- `absolute`（仅 `protocol: sp`）：yaw/pitch 为世界系绝对角，下位机用 IMU 跟踪。`protocol: seasky` 配 `absolute` 会在构造 `Gimbal` 时直接报错。
 
 > 以上是沿用的同济格式，**实车联调前必须与电控逐字段确认**帧头、波特率、CRC、角度符号和 mode 语义。
+
+#### WDU Seasky 协议（哨兵）
+
+`gimbal.protocol: seasky` 对接 `E:\rm\WDU-Y-Crane-Sentry` 的 USB VCP，帧格式是小端 Seasky：`0xA5 + data_length + CRC8`，数据段 `cmd_id + flags + float[]`，末尾 `CRC16`。**帧头 CRC8 是 SHT75（poly 0x31），整包 CRC16 是 Modbus（poly 0xA001），不是上面 SP 的 CCITT CRC16**。
+
+- 上位机 → 下位机 `0x0001`（18 B）：`flags` 的 `bits[1:0]=fire_mode`、`bits[3:2]=target_state`；数据是 `pitch`（先）和 `yaw`（后）两个 float，单位为**度**，表示相对当前姿态的增量。当前下位机只用 yaw，pitch 和开火字段尚未执行。
+- 下位机 → 上位机 `0x0002`（34 B）+ `0x0004`（14 B）连发，200 Hz：flags 用于连接状态，`bit[4]=ros_ctrl_active`、`bits[3:2]=work_mode`、`bits[15:8]=bullet_speed`；`ros_ctrl_active=0` 时一律 `IDLE`，为 1 时 `work_mode` 0/1/2 映射为 `AUTO_AIM`/`SMALL_BUFF`/`BIG_BUFF`（下位机编号与上位机不同，不能强转）。
+- 控制权在下位机：SWA 是急停，SWB 下拨且 SWA 使能后下位机才上报接管；上位机没有“请求进入自瞄”的独立命令。无目标时上位机发 `target_state=0`，下位机会停在最后一个 Yaw 目标，**不会自动切回手动**。
+- 下位机 `0x0002` 的 C 板 EKF 姿态（yaw/pitch/roll，200 Hz）可由 `imu.name: seasky` 直接作为哨兵 IMU，省去达妙 IMU 和一路串口。下位机 README 规定 C 板 RFU（+X 右 / +Y 前 / +Z 上），重建 `q_C = Rz(yaw) * Ry(roll) * Rx(pitch)` 后，Gimbal 内部按 `q_ros = Rz(-π/2) * q_C * Rz(+π/2)` 转成上位机云台 ROS 系（+X 前 / +Y 左 / +Z 上），并按帧到达时间 slerp 插值。C 板与云台正向安装，因此 `R_gimbal2imubody` 用单位阵；改用达妙 IMU 时需重新标定该矩阵。
+- 超过 `gimbal.link_timeout_ms`（默认 500 ms）没有合法 `0x0002`，上位机把模式回落为 `IDLE`。
+- 完整字节表、模式映射、安全边界和上电步骤见 [WDU 哨兵上下位机联调](<docs/WDU哨兵上下位机联调.md>)。
 
 ---
 
@@ -196,17 +217,17 @@ scripts/check_env.sh   环境检查
 | `detector` | 二值化阈值、灯条/装甲板几何阈值、大小板比例阈值 |
 | `solver` | 灯条长度、大小板宽度、`refine_pnp`、`max_reprojection_error_px` |
 | `tracker` | 敌方颜色、`min_detect_count`、`max_temp_lost_count`、关联半径、EKF 噪声、`battle_mode` |
-| `aimer` | yaw/pitch 偏移、`aim_delay`、`auto_fire`、近/远容差、`judge_distance` |
-| `gimbal` | `mock`、串口、波特率、`angle_mode`、Mock 弹速 |
-| `imu` | `name: mock|dm`、串口、波特率、Mock 旋转速度 |
+| `aimer` | yaw/pitch 偏移、`aim_delay`、`auto_fire`、容差、`air_resistance_k`、`air_temperature_c`、`air_pressure_kpa`、参考温压 |
+| `gimbal` | `mock`、`protocol: sp|seasky`、串口、波特率、`angle_mode`、`link_timeout_ms`、Mock 弹速 |
+| `imu` | `name: seasky|dm|mock`（哨兵默认 seasky）、达妙串口、波特率、Mock 旋转速度 |
 | `debug` | `show`、`log_level`、`max_frames`、`log_interval` |
 
 ### 接真实硬件
 
 1. **USB 相机**：`camera.name: usb`，确认 `camera.usb.device`、分辨率、fps；比赛必须锁曝光/增益（`auto_exposure: false`）。
 2. **海康工业相机**：步兵用 `configs/infantry_hik.yaml`，哨兵用 `configs/sentry_hik.yaml`，见下面「海康 MV-CS016-10UC」一节。
-3. **串口**：`gimbal.mock: false`，填 `gimbal.port`（如 `/dev/ttyUSB0`）和 `baud`；确认当前用户在 `dialout`/`video` 组。
-4. **哨兵 IMU**：`imu.name: dm`，填 `/dev/ttyACM0` 和波特率；`R_gimbal2imubody` 必须按实车安装方向标定。
+3. **串口**：`gimbal.mock: false`，填 `gimbal.port` 和 `baud`；确认当前用户在 `dialout`/`video` 组。步兵用 `protocol: sp` / `angle_mode: relative`；WDU 哨兵用 `protocol: seasky` / `angle_mode: relative`，端口通常为下位机 USB VCP `/dev/ttyACM*`，建议用 `/dev/serial/by-id` 或 udev 固定。上电顺序、SWB 接管和已知限制见 [WDU 联调文档](<docs/WDU哨兵上下位机联调.md>)。
+4. **哨兵 IMU**：默认 `imu.name: seasky`，直接使用下位机 `0x0002` 的 C 板 EKF 姿态（200 Hz，到达时间插值），不需要额外 IMU 串口；C 板与云台正向安装时 `R_gimbal2imubody` 为单位阵。若要改用达妙 IMU：设 `imu.name: dm`，填 `imu.port`/`baud` 与 `R_gimbal2imubody`，并确保 `imu.port` 不与下位机 `gimbal.port` 冲突。
 5. **标定**：`transform.*` 中的数值是占位值，必须用自家相机重新标定内参/畸变，并手工量准 `R_camera2gimbal`、`t_camera2gimbal`。否则 PnP 距离和角度一定不准。
 6. **迈德威视**：当前工厂会给出明确错误；需要装 SDK 后按同样接口实现。
 
@@ -235,7 +256,7 @@ scripts/check_env.sh   环境检查
 - 相机：MV-CS016-10UC，Sony IMX273，1/2.9"，3.45 µm 像元，**1440×1080**，全局快门，彩色 BayerRG8；全分辨率最高约 249 fps（实际受 USB3/曝光/带宽影响）。
 - 镜头：MVL-HF0628M-6MPE，6 mm 定焦；水平视场约 **45.0°**，垂直约 **34.6°**；手动光圈/对焦必须锁死。
 - 本仓库默认 `fps: 120`、`exposure_us: 2000`、`gain_db: 0`、`pixel_format: BayerRG8`，避免 BGR8 占用过多 USB3 带宽。
-- `transform.camera_matrix` 给的 `fx=fy≈1739.13`（6 mm / 3.45 µm）只是初始估计，**必须用标定板重标**；`R_camera2gimbal`/`t_camera2gimbal` 和 `R_gimbal2imubody` 也是占位值。
+- `transform.camera_matrix` 给的 `fx=fy≈1739.13`（6 mm / 3.45 µm）只是初始估计，**必须用标定板重标**；`R_camera2gimbal`/`t_camera2gimbal` 也是占位值。`R_gimbal2imubody` 在下位机 C 板与云台正向安装时为单位阵；若换达妙 IMU 或改变安装方向，必须重新标定。
 
 **安装 MVS SDK（Linux/WSL）**：
 
@@ -304,6 +325,7 @@ ctest --test-dir build --output-on-failure
 # 单独运行
 ./build/unit_test
 ./build/pipeline_test
+./build/wdu_sentry_link_test      # Seasky 固定基准帧 + 伪终端链路测试
 ./build/infantry_main configs/infantry.yaml --frames=300
 ./build/sentry_main  configs/sentry.yaml  --frames=300
 
@@ -311,21 +333,68 @@ ctest --test-dir build --output-on-failure
 ./build/detector_video_test configs/infantry.yaml \
   /mnt/e/rm/sp_vision_25-main/assets/demo/demo.avi 200
 
+# 逐帧看每块装甲板的类型/ratio/灯条像素长度/距离，排查误检
+./build/detector_video_test configs/infantry_hik.yaml data/test.avi 300 --verbose
+
 # 真实视频全链路回放（检测 -> PnP -> 跟踪 -> 瞄准/开火判定）
 ./build/auto_aim_offline_test configs/infantry.yaml \
   /mnt/e/rm/sp_vision_25-main/assets/demo/demo.avi 200
 
 # 用当前相机后端录数据（NUC 上配 sentry_hik.yaml；开发机可先用 Mock 验证）
 ./build/camera_record_test configs/sentry_hik.yaml data/capture_3m.avi 300 120
+
+# 生成浏览器可视化页面 + 直接可播放的标注 MP4
+./build/visualize_video configs/infantry_hik.yaml data/test.avi 300 \
+  --out visualization/test --video visualization/test/annotated.mp4
+# 打开 visualization/test/index.html 或 visualization/test/annotated.mp4
 ```
 
 当前机器没有 `/dev/video*`、`/dev/ttyUSB*`、`/dev/ttyACM*`，也没有安装 MVS SDK 或连接海康相机，所以真实 USB 相机、海康 MV-CS016-10UC、串口云台、达妙 IMU **只做了编译和接口验证，尚未实机联调**。海康后端已用参考 MVS SDK 的头文件/库编译通过；实机取图与标定是精度改进文档中的 P0 项。
+
+### 浏览器可视化识别过程
+
+```bash
+./build/visualize_video configs/infantry_hik.yaml data/test.avi 300 \
+  --out visualization/test --video visualization/test/annotated.mp4
+```
+
+生成：
+
+- `visualization/test/annotated.mp4`：直接双击播放的标注视频；
+- `visualization/test/index.html`：逐帧/单步播放页面；
+- `visualization/test/frames/*.jpg`：逐帧图片。
+
+- 左图：原图 + 黄色灯条 + 蓝色候选装甲板 + 绿色最终装甲板 + 距离/重投影；
+- 右图：二值化阈值图；
+- 顶部：帧号、装甲板数、跟踪状态、命令角、fire。
+
+WSL 里可直接用 Windows 资源管理器打开：
+`\\wsl.localhost\Ubuntu\home\jesse\YC_vision\visualization\test\index.html`
+
+或者：
+
+```bash
+cd visualization/test
+python3 -m http.server 8000
+# 浏览器打开 http://localhost:8000
+```
+
+### 没有装甲板实物时
+
+仓库提供可打印/可显示的替代目标：
+
+- [assets/targets/README.md](assets/targets/README.md)
+- `small_armor_blue.svg` / `small_armor_red.svg`：A4 实际大小打印，中心距 135 mm、灯条高 56 mm；
+- `big_armor_blue.svg`：A3 打印，中心距 230 mm；
+- `armor_target.html`：显示器/平板/手机全屏显示，带缩放调节，用尺子量准中心距和灯条高度。
+
+替代目标只能用于检测/PnP/跟踪链路和调参，不能代替真实反光装甲板做最终精度/命中率验收。
 
 ### 在开发机上打磨传统视觉
 
 推荐走“**NUC/相机端录视频 → 开发机离线调算法**”的闭环，而不是在 WSL 里长期接相机：
 
-1. 在 NUC 上用本仓库的相机后端录真实相机视频（推荐），或使用 MVS 客户端/其他录像工具：
+1. 在 NUC 上用本仓库的相机后端录真实相机视频（推荐），或直接用 Windows MVS 客户端录像（AVI 默认在 MVS 的 Data 目录，拷到 `data/` 即可）：
    ```bash
    ./build/camera_record_test configs/sentry_hik.yaml data/capture_3m.avi 300 120
    ```
@@ -359,13 +428,15 @@ ctest --test-dir build --output-on-failure
 
 ## 8. 当前限制与下一步
 
-**阶段一已实现**：传统二值化检测、颜色分类、IPPE+LM PnP、重投影过滤、世界系 6 维 CV-EKF、单目标跟踪、弹道补偿、开火判定、步兵/哨兵双入口、Mock/USB/海康工业相机/串口/DM IMU 接口。
+**阶段一已实现**：传统二值化检测、颜色分类、IPPE+LM PnP、重投影过滤、世界系 6 维 CV-EKF、单目标跟踪、线性空气阻力弹道、开火判定、步兵/哨兵双入口、Mock/USB/海康工业相机/串口/DM IMU 接口、WDU 哨兵 Seasky 下位机接口（含下位机 IMU 姿态源）。
 
 **明确未实现 / 需后续补**：
 
+- WDU 下位机当前只执行 `0x0001` 的 Yaw 增量；Pitch、开火字段已由上位机发送但下位机尚未接线（详见 [WDU 联调文档](<docs/WDU哨兵上下位机联调.md>)）；
+
 - 数字/兵种分类、YOLOv5/v8n + OpenVINO；
 - 整车旋转/装甲切换模型（当前跟踪装甲板中心，装甲切换会跳变）；
-- 空气阻力弹道、枪管/弹速标定；
+- 线性阻力弹道已实现，但 `air_resistance_k`/弹速/枪管偏移仍待实测标定；二次阻力、风、自旋未实现；
 - 海康 MV-CS016-10UC 实机取图/标定未在当前环境验证；迈德威视 SDK 实机后端未实现；
 - 3v3 真正的多目标并行跟踪（当前是单目标 + 多候选筛选）；
 - 实车标定、动态测试、场地调参。
