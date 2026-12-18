@@ -5,6 +5,7 @@ add_library(tools STATIC
   math_tools.cpp
   extended_kalman_filter.cpp
   trajectory.cpp
+  atmosphere.cpp
   crc.cpp
   img_tools.cpp
   exiter.cpp

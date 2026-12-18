@@ -2,6 +2,7 @@
 
 #include <cmath>
 
+#include "tools/atmosphere.hpp"
 #include "tools/logger.hpp"
 #include "tools/math_tools.hpp"
 #include "tools/trajectory.hpp"
@@ -16,7 +17,8 @@
 // 关键步骤：
 //   1. 预测：目标会动 + 子弹要飞，所以瞄准点不是当前位置；
 //      迭代求“未来时刻”和“飞行时间”，最多 5 次。
-//   2. 弹道：Trajectory(v0, 水平距离, 高度) 给出抬头角 pitch 和飞行时间。
+//   2. 弹道：Trajectory(v0, 水平距离, 高度, k) 给出抬头角 pitch 和飞行时间；
+//      k 为线性空气阻力系数，k=0 退化为真空。
 //   3. 角度：期望世界方向 yaw=atan2(y,x)，pitch_down=-trajectory.pitch。
 //   4. 命令：
 //        absolute：发给下位机世界系绝对角；
@@ -44,14 +46,53 @@ Aimer::Aimer(const std::string & config_path)
   first_tolerance_ = tools::deg2rad(tools::read<double>(aimer, "first_tolerance", 3.0));
   second_tolerance_ = tools::deg2rad(tools::read<double>(aimer, "second_tolerance", 2.0));
   judge_distance_ = tools::read<double>(aimer, "judge_distance", 2.0);
+  air_resistance_k_ref_ = tools::read<double>(aimer, "air_resistance_k", 0.0);
+
+  // 赛场环境：输入当前温度/气压，按干空气密度修正参考 k。
+  // 参考环境默认 20 degC / 101.325 kPa；k_ref 应在这个环境下标定。
+  const double air_temperature_c = tools::read<double>(
+    aimer, "air_temperature_c", tools::STANDARD_TEMPERATURE_C);
+  const double air_pressure_kpa = tools::read<double>(
+    aimer, "air_pressure_kpa", tools::STANDARD_PRESSURE_KPA);
+  const double reference_temperature_c = tools::read<double>(
+    aimer, "air_reference_temperature_c", tools::STANDARD_TEMPERATURE_C);
+  const double reference_pressure_kpa = tools::read<double>(
+    aimer, "air_reference_pressure_kpa", tools::STANDARD_PRESSURE_KPA);
+
   relative_angles_ = tools::read<std::string>(gimbal, "angle_mode", "absolute") == "relative";
 
   if (aim_delay_ < 0.0) aim_delay_ = 0.0;
+  if (!std::isfinite(air_resistance_k_ref_) || air_resistance_k_ref_ < 0.0) {
+    air_resistance_k_ref_ = 0.0;
+  }
+
+  const double air_density = tools::air_density(air_temperature_c, air_pressure_kpa);
+  const double reference_air_density =
+    tools::air_density(reference_temperature_c, reference_pressure_kpa);
+
+  if (
+    !std::isfinite(air_density) || air_density <= 0.0 ||
+    !std::isfinite(reference_air_density) || reference_air_density <= 0.0) {
+    air_resistance_k_ = air_resistance_k_ref_;
+    tools::logger()->warn(
+      "[Aimer] invalid air environment: T={:.2f}C P={:.2f}kPa ref=({:.2f}C,{:.2f}kPa), "
+      "use k_ref={:.4f} without density correction",
+      air_temperature_c, air_pressure_kpa, reference_temperature_c, reference_pressure_kpa,
+      air_resistance_k_ref_);
+  } else {
+    air_resistance_k_ = air_resistance_k_ref_ * air_density / reference_air_density;
+  }
 
   tools::logger()->info(
-    "[Aimer] offset=({:.2f},{:.2f}) deg, delay={:.3f}s, auto_fire={}, angle_mode={}",
+    "[Aimer] offset=({:.2f},{:.2f}) deg, delay={:.3f}s, auto_fire={}, angle_mode={}, "
+    "air_resistance_k={:.4f} 1/s",
     tools::rad2deg(yaw_offset_), tools::rad2deg(pitch_offset_), aim_delay_, auto_fire_,
-    relative_angles_ ? "relative" : "absolute");
+    relative_angles_ ? "relative" : "absolute", air_resistance_k_);
+  tools::logger()->info(
+    "[Aimer] air: T={:.1f}C P={:.2f}kPa rho={:.4f}kg/m3, ref=({:.1f}C,{:.2f}kPa,rho={:.4f}), "
+    "k_ref={:.4f} -> k={:.4f} 1/s",
+    air_temperature_c, air_pressure_kpa, air_density, reference_temperature_c,
+    reference_pressure_kpa, reference_air_density, air_resistance_k_ref_, air_resistance_k_);
 }
 
 io::Command Aimer::aim(
@@ -80,10 +121,10 @@ io::Command Aimer::aim(
   // 迭代“预测时刻 + 飞行时间”：
   //   先预测未来位置 -> 解弹道得到飞行时间 -> 把预测时刻再往后推飞行时间
   //   直到飞行时间收敛。目标越快/越远，迭代越重要。
-  for (int iter = 0; iter < 5; ++iter) {
+  for (int iter = 0; iter < 8; ++iter) {
     const cv::Vec3d predicted = target.predicted_xyz(future);
     const double horizontal = std::hypot(predicted[0], predicted[1]);
-    trajectory = tools::Trajectory(bullet_speed, horizontal, predicted[2]);
+    trajectory = tools::Trajectory(bullet_speed, horizontal, predicted[2], air_resistance_k_);
     if (trajectory.unsolvable) {
       tools::logger()->debug(
         "[Aimer] unsolvable trajectory: d={:.2f} m, h={:.2f} m", horizontal, predicted[2]);
@@ -101,7 +142,7 @@ io::Command Aimer::aim(
 
   const cv::Vec3d predicted = target.predicted_xyz(future);
   const double horizontal = std::hypot(predicted[0], predicted[1]);
-  trajectory = tools::Trajectory(bullet_speed, horizontal, predicted[2]);
+  trajectory = tools::Trajectory(bullet_speed, horizontal, predicted[2], air_resistance_k_);
   if (trajectory.unsolvable) return {};
 
   // 期望方向在世界系：
@@ -119,14 +160,14 @@ io::Command Aimer::aim(
   command.control = true;
 
   if (relative_angles_) {
-    // 步兵：下位机做“当前角 + 命令角”，所以命令发相对量。
+    // 下位机做“当前角 + 命令角”（步兵 SP、WDU 哨兵 Seasky 均如此），命令发相对量。
     // yaw 差值必须用 limit_rad 处理 ±π 跨界。
     const double yaw_error = tools::limit_rad(desired_yaw - current_yaw);
     const double pitch_error = tools::limit_rad(desired_pitch_down - current_pitch);
     command.yaw = yaw_error + yaw_offset_;
     command.pitch = pitch_error + pitch_offset_;
   } else {
-    // 哨兵：命令是世界系绝对角，下位机用 IMU 跟踪。
+    // absolute（仅 SP 下位机）：命令是世界系绝对角，下位机用 IMU 跟踪。
     command.yaw = desired_yaw + yaw_offset_;
     command.pitch = desired_pitch_down + pitch_offset_;
   }

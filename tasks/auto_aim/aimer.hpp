@@ -1,6 +1,6 @@
 // tasks/auto_aim/aimer.hpp — 决策器：提前量、弹道、开火判定
 //
-// 预测目标未来位置 -> 解无阻力弹道 -> 期望 yaw/pitch -> 绝对/相对角命令。
+// 预测目标未来位置 -> 解空气阻力弹道 -> 期望 yaw/pitch -> 绝对/相对角命令。
 // 开火要求：目标本帧有效(updated)、auto_fire、弹道可解、命令角误差在
 // 近/远距离容差内。无目标/不可解时 control=false，下位机回手动。
 #ifndef AUTO_AIM__AIMER_HPP
@@ -34,6 +34,12 @@ private:
   double first_tolerance_ = 0.0;   // rad
   double second_tolerance_ = 0.0;  // rad
   double judge_distance_ = 2.0;    // m
+
+  // 线性空气阻力系数，单位 1/s；0=真空。
+  // air_resistance_k_ref_ 是参考环境（默认 20 degC, 101.325 kPa）下标定的值；
+  // air_resistance_k_ 是按当前温度/气压密度修正后的实际使用值。
+  double air_resistance_k_ref_ = 0.0;
+  double air_resistance_k_ = 0.0;
 
   bool relative_angles_ = false;
 };
