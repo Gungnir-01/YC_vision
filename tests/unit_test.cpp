@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "tasks/auto_aim/transform.hpp"
+#include "tools/atmosphere.hpp"
 #include "tools/crc.hpp"
 #include "tools/extended_kalman_filter.hpp"
 #include "tools/format.hpp"
@@ -113,6 +114,30 @@ void test_configs()
     CHECK(camera_matrix.size() == 9);
     CHECK(camera_matrix[0] > 100.0);
     CHECK(yaml["detector"]["threshold"].as<double>() > 0.0);
+    CHECK(yaml["aimer"].has("air_resistance_k"));
+    CHECK(yaml["aimer"]["air_resistance_k"].as<double>() >= 0.0);
+    CHECK(yaml["aimer"].has("air_temperature_c"));
+    CHECK(yaml["aimer"].has("air_pressure_kpa"));
+    CHECK(yaml["aimer"].has("air_reference_temperature_c"));
+    CHECK(yaml["aimer"].has("air_reference_pressure_kpa"));
+  }
+
+  const auto infantry = tools::load(base + "/configs/infantry.yaml");
+  CHECK(infantry["gimbal"]["protocol"].as<std::string>() == "sp");
+
+  for (const auto & name : {std::string("sentry.yaml"), std::string("sentry_hik.yaml")}) {
+    const auto sentry = tools::load(base + "/configs/" + name);
+    CHECK(sentry["gimbal"]["protocol"].as<std::string>() == "seasky");
+    CHECK(sentry["gimbal"]["angle_mode"].as<std::string>() == "relative");
+    CHECK(sentry["gimbal"]["link_timeout_ms"].as<int>() == 500);
+    CHECK(sentry["imu"]["name"].as<std::string>() == "seasky");
+    const auto R_gi = sentry["transform"]["R_gimbal2imubody"].as<std::vector<double>>();
+    CHECK(R_gi.size() == 9);
+    if (R_gi.size() == 9) {
+      for (int i = 0; i < 9; ++i) {
+        CHECK_NEAR(R_gi[static_cast<std::size_t>(i)], (i % 4 == 0) ? 1.0 : 0.0, 1e-12);
+      }
+    }
   }
 }
 
@@ -170,6 +195,144 @@ void test_trajectory()
   CHECK(impossible.unsolvable);
 }
 
+// 用 RK4 独立积分线性阻力 ODE，验证 Trajectory 解出的 (pitch, fly_time)
+// 确实能落到 (d, h)。这是对解析解/根求解的独立物理校验。
+struct FlightState
+{
+  double x = 0.0;
+  double z = 0.0;
+  double vx = 0.0;
+  double vz = 0.0;
+};
+
+FlightState flight_derivative(const FlightState & s, double k)
+{
+  return {s.vx, s.vz, -k * s.vx, -9.7833 - k * s.vz};
+}
+
+FlightState rk4_step(const FlightState & s, double dt, double k)
+{
+  const FlightState k1 = flight_derivative(s, k);
+  FlightState s2 = s;
+  s2.x += 0.5 * dt * k1.x;
+  s2.z += 0.5 * dt * k1.z;
+  s2.vx += 0.5 * dt * k1.vx;
+  s2.vz += 0.5 * dt * k1.vz;
+  const FlightState k2 = flight_derivative(s2, k);
+
+  FlightState s3 = s;
+  s3.x += 0.5 * dt * k2.x;
+  s3.z += 0.5 * dt * k2.z;
+  s3.vx += 0.5 * dt * k2.vx;
+  s3.vz += 0.5 * dt * k2.vz;
+  const FlightState k3 = flight_derivative(s3, k);
+
+  FlightState s4 = s;
+  s4.x += dt * k3.x;
+  s4.z += dt * k3.z;
+  s4.vx += dt * k3.vx;
+  s4.vz += dt * k3.vz;
+  const FlightState k4 = flight_derivative(s4, k);
+
+  FlightState out = s;
+  out.x += dt / 6.0 * (k1.x + 2.0 * k2.x + 2.0 * k3.x + k4.x);
+  out.z += dt / 6.0 * (k1.z + 2.0 * k2.z + 2.0 * k3.z + k4.z);
+  out.vx += dt / 6.0 * (k1.vx + 2.0 * k2.vx + 2.0 * k3.vx + k4.vx);
+  out.vz += dt / 6.0 * (k1.vz + 2.0 * k2.vz + 2.0 * k3.vz + k4.vz);
+  return out;
+}
+
+FlightState simulate_flight(double v0, double pitch, double fly_time, double k)
+{
+  FlightState state;
+  state.vx = v0 * std::cos(pitch);
+  state.vz = v0 * std::sin(pitch);
+  constexpr int STEPS = 20000;
+  const double dt = fly_time / STEPS;
+  for (int i = 0; i < STEPS; ++i) state = rk4_step(state, dt, k);
+  return state;
+}
+
+void test_trajectory_drag()
+{
+  const double v0 = 25.0;
+  const double d = 5.0;
+  const double h = 0.5;
+  const double k = 0.016;
+
+  const tools::Trajectory vacuum(v0, d, h, 0.0);
+  const tools::Trajectory drag(v0, d, h, k);
+  CHECK(!vacuum.unsolvable);
+  CHECK(!drag.unsolvable);
+  CHECK(drag.pitch > vacuum.pitch);
+  CHECK(drag.fly_time > vacuum.fly_time);
+
+  const FlightState impact = simulate_flight(v0, drag.pitch, drag.fly_time, k);
+  CHECK_NEAR(impact.x, d, 1e-3);
+  CHECK_NEAR(impact.z, h, 1e-3);
+
+  // 低伸弹道：h=0、5 m 时不应选到高抛解。
+  const tools::Trajectory low(v0, d, 0.0, k);
+  CHECK(!low.unsolvable);
+  CHECK(low.pitch < CV_PI / 4.0);
+
+  // k 负值按 0 处理；极小 k 应接近真空解。
+  const tools::Trajectory negative_k(v0, d, h, -1.0);
+  CHECK(!negative_k.unsolvable);
+  CHECK_NEAR(negative_k.pitch, vacuum.pitch, 1e-9);
+  const tools::Trajectory tiny_k(v0, d, h, 1e-7);
+  CHECK(!tiny_k.unsolvable);
+  CHECK_NEAR(tiny_k.pitch, vacuum.pitch, 2e-3);
+
+  // 阻力过大：±60° 内无法覆盖水平距离，必须返回 unsolvable。
+  const tools::Trajectory impossible_drag(v0, 10.0, 0.0, 1.5);
+  CHECK(impossible_drag.unsolvable);
+
+  // 目标低于枪口时也要能解，并用 ODE 验证。
+  const tools::Trajectory below(v0, d, -1.0, k);
+  CHECK(!below.unsolvable);
+  const FlightState below_impact = simulate_flight(v0, below.pitch, below.fly_time, k);
+  CHECK_NEAR(below_impact.x, d, 1e-3);
+  CHECK_NEAR(below_impact.z, -1.0, 1e-3);
+
+  // 远距离 + 较大系数：仍然是低伸解。
+  const tools::Trajectory far(v0, 8.0, 0.0, 0.022928514188);
+  CHECK(!far.unsolvable);
+  const FlightState far_impact = simulate_flight(v0, far.pitch, far.fly_time, 0.022928514188);
+  CHECK_NEAR(far_impact.x, 8.0, 1e-3);
+  CHECK_NEAR(far_impact.z, 0.0, 1e-3);
+}
+
+void test_atmosphere()
+{
+  const double rho_standard = tools::air_density(20.0, 101.325);
+  CHECK_NEAR(rho_standard, 1.2041, 0.002);
+
+  const double rho_hot = tools::air_density(35.0, 101.325);
+  const double rho_cold = tools::air_density(0.0, 101.325);
+  const double rho_low_pressure = tools::air_density(20.0, 95.0);
+  CHECK(rho_hot < rho_standard);
+  CHECK(rho_cold > rho_standard);
+  CHECK(rho_low_pressure < rho_standard);
+
+  CHECK(std::isnan(tools::air_density(20.0, 0.0)));
+  CHECK(std::isnan(tools::air_density(-300.0, 101.325)));
+
+  const double k_ref = 0.016;
+  const double k_standard =
+    tools::correct_air_resistance_k(k_ref, 20.0, 101.325, 20.0, 101.325);
+  CHECK_NEAR(k_standard, k_ref, 1e-12);
+  const double k_hot = tools::correct_air_resistance_k(k_ref, 35.0, 101.325, 20.0, 101.325);
+  const double k_low_pressure =
+    tools::correct_air_resistance_k(k_ref, 20.0, 95.0, 20.0, 101.325);
+  CHECK(k_hot < k_ref);
+  CHECK(k_low_pressure < k_ref);
+
+  // 非法环境退回 k_ref，由调用方告警。
+  CHECK_NEAR(
+    tools::correct_air_resistance_k(k_ref, 20.0, 0.0, 20.0, 101.325), k_ref, 1e-12);
+}
+
 void test_crc()
 {
   const std::string data = "123456789";
@@ -183,6 +346,19 @@ void test_crc()
   CHECK(tools::check_crc16(buffer, 11));
   buffer[9] ^= 0xFF;
   CHECK(!tools::check_crc16(buffer, 11));
+
+  // WDU 下位机 Seasky：帧头 CRC8(SHT75) 与整包 CRC16(Modbus)。
+  // 帧头 A5 0A 00 -> 2D 来自下位机 get_protocol_send_data(0x0001) 的实机输出。
+  const std::uint8_t seasky_header[3] = {0xA5, 0x0A, 0x00};
+  CHECK(tools::get_crc8(seasky_header, 3) == 0x2D);
+  CHECK(tools::get_crc16_modbus(reinterpret_cast<const std::uint8_t *>(data.data()), 9) ==
+        0x4B37);
+
+  // 下位机实际生成的 0x0001 帧（flags=0x0009, pitch=1.5, yaw=-2.25）的整包校验。
+  const std::uint8_t seasky_aim[] = {
+    0xA5, 0x0A, 0x00, 0x2D, 0x01, 0x00, 0x09, 0x00, 0x00,
+    0x00, 0xC0, 0x3F, 0x00, 0x00, 0x10, 0xC0, 0xC6, 0x88};
+  CHECK(tools::get_crc16_modbus(seasky_aim, sizeof(seasky_aim) - 2) == 0x88C6);
 }
 
 void test_ekf()
@@ -260,6 +436,8 @@ int main()
   test_configs();
   test_math();
   test_trajectory();
+  test_trajectory_drag();
+  test_atmosphere();
   test_crc();
   test_ekf();
   test_transform();
