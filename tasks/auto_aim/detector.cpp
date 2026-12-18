@@ -46,6 +46,7 @@ Detector::Detector(const std::string & config_path)
   min_lightbar_ratio_ = tools::read<double>(detector, "min_lightbar_ratio", 1.5);
   max_lightbar_ratio_ = tools::read<double>(detector, "max_lightbar_ratio", 20.0);
   min_lightbar_length_ = tools::read<double>(detector, "min_lightbar_length", 8.0);
+  min_lightbar_area_ = tools::read<double>(detector, "min_lightbar_area", 0.0);
 
   min_armor_ratio_ = tools::read<double>(detector, "min_armor_ratio", 1.0);
   max_armor_ratio_ = tools::read<double>(detector, "max_armor_ratio", 5.0);
@@ -56,14 +57,15 @@ Detector::Detector(const std::string & config_path)
 
   tools::logger()->info(
     "[Detector] threshold={:.0f}, lightbar ratio=[{:.1f},{:.1f}], length>{:.1f}, armor "
-    "ratio=[{:.1f},{:.1f}], big_ratio>{:.1f}",
+    "ratio=[{:.1f},{:.1f}], big_ratio>{:.1f}, min_area={:.1f}px2",
     threshold_, min_lightbar_ratio_, max_lightbar_ratio_, min_lightbar_length_, min_armor_ratio_,
-    max_armor_ratio_, big_armor_ratio_);
+    max_armor_ratio_, big_armor_ratio_, min_lightbar_area_);
 }
 
-std::list<Armor> Detector::detect(const cv::Mat & bgr_img)
+std::list<Armor> Detector::detect(const cv::Mat & bgr_img, DetectionDebug * debug)
 {
   std::list<Armor> armors;
+  if (debug != nullptr) *debug = DetectionDebug{};
   if (bgr_img.empty()) return armors;
 
   // 步骤 1：灰度 + 阈值。灯条是画面里最亮的区域，阈值后应变成白色连通域。
@@ -73,6 +75,7 @@ std::list<Armor> Detector::detect(const cv::Mat & bgr_img)
 
   cv::Mat binary_img;
   cv::threshold(gray_img, binary_img, threshold_, 255, cv::THRESH_BINARY);
+  if (debug != nullptr) debug->binary = binary_img.clone();
 
   // 步骤 2：只找外轮廓。灯条内部一般是实心白色区域，外轮廓足够。
   std::vector<std::vector<cv::Point>> contours;
@@ -85,6 +88,11 @@ std::list<Armor> Detector::detect(const cv::Mat & bgr_img)
   // 先用几何条件把明显不是灯条的东西（碎片、方框、圆形反光）过滤掉，
   // 再做颜色判断，减少无意义的像素访问。
   for (const auto & contour : contours) {
+    // 面积过滤：反光点、装订环、屏幕小高光经常只有几十像素面积，
+    // min_lightbar_area 是比“长度”更直接的过滤手段（长度受透视/距离影响）。
+    // 默认 0 表示不启用；用真实数据调参时再打开。
+    if (cv::contourArea(contour) < min_lightbar_area_) continue;
+
     const cv::RotatedRect rotated_rect = cv::minAreaRect(contour);
     Lightbar lightbar(rotated_rect, lightbar_id);
     if (!check_geometry(lightbar)) continue;
@@ -98,6 +106,10 @@ std::list<Armor> Detector::detect(const cv::Mat & bgr_img)
 
   // 步骤 4：按 x 排序。装甲板的左右灯条在图像中必然一左一右；
   // 排序后只让“当前灯条”和它右边的灯条配对，避免左右颠倒和重复配对。
+  if (debug != nullptr) {
+    debug->lightbars.assign(lightbars.begin(), lightbars.end());
+  }
+
   lightbars.sort([](const Lightbar & a, const Lightbar & b) { return a.center.x < b.center.x; });
 
   for (auto left = lightbars.begin(); left != lightbars.end(); ++left) {
@@ -113,6 +125,10 @@ std::list<Armor> Detector::detect(const cv::Mat & bgr_img)
       armor.type = get_type(armor);
       armors.push_back(armor);
     }
+  }
+
+  if (debug != nullptr) {
+    debug->candidate_armors.assign(armors.begin(), armors.end());
   }
 
   // 步骤 5：共用灯条去重。

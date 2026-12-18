@@ -1,0 +1,88 @@
+ <!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Armor Target Display</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  #stage { position: relative; width: 100vw; height: 100vh; }
+  .bar { position: absolute; background: #06f; }
+  #panel {
+    position: fixed; left: 12px; bottom: 12px; z-index: 10;
+    background: rgba(20,20,20,.85); color: #eee; padding: 10px 12px;
+    border-radius: 8px; font: 13px system-ui, sans-serif;
+    display: grid; gap: 6px; min-width: 300px;
+  }
+  #panel label { display: flex; justify-content: space-between; gap: 8px; }
+  #panel input[type=range] { width: 150px; }
+  #panel button { background: #2b6cb0; color: #fff; border: 0; border-radius: 4px; padding: 6px 10px; cursor: pointer; }
+  #hint { color: #aaa; font-size: 12px; }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div class="bar" id="left"></div>
+  <div class="bar" id="right"></div>
+</div>
+<div id="panel">
+  <label>灯条中心距(mm) <input id="sep" type="range" min="40" max="300" value="135" step="1"></label>
+  <label>灯条高(mm) <input id="height" type="range" min="20" max="160" value="56" step="1"></label>
+  <label>灯条宽(mm) <input id="width" type="range" min="4" max="40" value="12" step="1"></label>
+  <label>屏幕缩放(%) <input id="scale" type="range" min="30" max="200" value="100" step="1"></label>
+  <label>颜色 <input id="color" type="color" value="#0055ff"></label>
+  <div style="display:flex;gap:8px">
+    <button id="fullscreen">全屏</button>
+    <button id="hide">隐藏面板 (H 恢复)</button>
+  </div>
+  <div id="hint">打印/显示后必须用尺子量：中心距 = 设定值。屏幕物理尺寸随显示器/缩放变化，请调 scale 直到量准。</div>
+</div>
+<script>
+  const stage = document.getElementById('stage');
+  const left = document.getElementById('left');
+  const right = document.getElementById('right');
+  const panel = document.getElementById('panel');
+  // CSS 96 dpi 是名义值；真实屏幕必须用尺子量并调 scale。
+  const pxPerMm = 96 / 25.4;
+
+  function update() {
+    const sep = parseFloat(document.getElementById('sep').value);
+    const h = parseFloat(document.getElementById('height').value);
+    const w = parseFloat(document.getElementById('width').value);
+    const scale = parseFloat(document.getElementById('scale').value) / 100;
+    const color = document.getElementById('color').value;
+
+    const k = pxPerMm * scale;
+    const sepPx = sep * k;
+    const barWPx = w * k;
+    const barHPx = h * k;
+    const centerX = window.innerWidth / 2;
+    const centerY = window.innerHeight / 2;
+
+    function place(bar, x) {
+      bar.style.width = barWPx + 'px';
+      bar.style.height = barHPx + 'px';
+      bar.style.left = (x - barWPx / 2) + 'px';
+      bar.style.top = (centerY - barHPx / 2) + 'px';
+      bar.style.background = color;
+    }
+    place(left, centerX - sepPx / 2);
+    place(right, centerX + sepPx / 2);
+  }
+
+  for (const id of ['sep','height','width','scale','color']) {
+    document.getElementById(id).addEventListener('input', update);
+  }
+  document.getElementById('fullscreen').onclick = () => {
+    if (!document.fullscreenElement) document.documentElement.requestFullscreen();
+    else document.exitFullscreen();
+  };
+  document.getElementById('hide').onclick = () => panel.classList.add('hidden');
+  document.addEventListener('keydown', (e) => {
+    if (e.key.toLowerCase() === 'h') panel.classList.toggle('hidden');
+  });
+  window.addEventListener('resize', update);
+  update();
+</script>
+</body>
+</html>

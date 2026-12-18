@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="120mm" viewBox="0 0 200 120">
+  <!-- 1:1 打印用：小装甲板替代目标。打印时选“实际大小/100%”，不要缩放。
+       尺寸：灯条中心距 135 mm，灯条高 56 mm，灯条宽 12 mm。
+       打印后务必用尺子量：两灯条中心距应为 135 mm。 -->
+  <rect x="0" y="0" width="200" height="120" fill="#000000"/>
+  <!-- 左灯条中心 x=32.5，右灯条中心 x=167.5，中心距 135 mm -->
+  <rect x="26.5" y="32" width="12" height="56" fill="#0055ff"/>
+  <rect x="161.5" y="32" width="12" height="56" fill="#0055ff"/>
+</svg>

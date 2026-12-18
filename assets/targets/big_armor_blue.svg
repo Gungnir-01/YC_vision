@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="296mm" height="120mm" viewBox="0 0 296 120">
+  <!-- 1:1 打印用：大装甲板替代目标。建议 A3：A3 宽 297 mm，刚好放得下。
+       尺寸：灯条中心距 230 mm，灯条高 56 mm，灯条宽 12 mm。 -->
+  <rect x="0" y="0" width="296" height="120" fill="#000000"/>
+  <!-- 左灯条中心 x=33，右灯条中心 x=263，中心距 230 mm -->
+  <rect x="27" y="32" width="12" height="56" fill="#0055ff"/>
+  <rect x="257" y="32" width="12" height="56" fill="#0055ff"/>
+</svg>

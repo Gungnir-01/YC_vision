@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="120mm" viewBox="0 0 200 120">
+  <!-- 小装甲板替代目标（红色）。尺寸：中心距 135 mm，灯条高 56 mm，宽 12 mm。 -->
+  <rect x="0" y="0" width="200" height="120" fill="#000000"/>
+  <rect x="26.5" y="32" width="12" height="56" fill="#ff2020"/>
+  <rect x="161.5" y="32" width="12" height="56" fill="#ff2020"/>
+</svg>

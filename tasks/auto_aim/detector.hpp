@@ -17,13 +17,23 @@
 
 namespace auto_aim
 {
+// 调试输出：可视化工具用来展示“检测器内部看到了什么”。
+// 只有传入指针时才会填充，正常主循环传 nullptr，不增加运行开销。
+struct DetectionDebug
+{
+  cv::Mat binary;                        // 阈值后的二值图（单通道）
+  std::vector<Lightbar> lightbars;       // 通过灯条几何过滤的灯条
+  std::vector<Armor> candidate_armors;   // 配对成功、去重前的装甲板候选
+};
+
 class Detector
 {
 public:
   explicit Detector(const std::string & config_path);
 
-  // 输入 BGR 图像，输出候选装甲板（未做 PnP）
-  std::list<Armor> detect(const cv::Mat & bgr_img);
+  // 输入 BGR 图像，输出候选装甲板（未做 PnP）。
+  // debug 非空时额外返回二值图/灯条/配对候选，供可视化页面使用。
+  std::list<Armor> detect(const cv::Mat & bgr_img, DetectionDebug * debug = nullptr);
 
 private:
   bool check_geometry(const Lightbar & lightbar) const;
@@ -38,6 +48,7 @@ private:
   double min_lightbar_ratio_ = 1.5;
   double max_lightbar_ratio_ = 20.0;
   double min_lightbar_length_ = 8.0;
+  double min_lightbar_area_ = 0.0;  // px^2，滤掉反光/装订环等小亮点
 
   double min_armor_ratio_ = 1.0;
   double max_armor_ratio_ = 5.0;

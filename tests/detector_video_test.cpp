@@ -1,7 +1,10 @@
 // tests/detector_video_test.cpp — 用真实视频验证传统检测 + PnP（不接相机/串口）
 //
 // 用法：
-//   ./build/detector_video_test <config> <video> [max_frames] [--display]
+//   ./build/detector_video_test <config> <video> [max_frames] [--display] [--verbose]
+//
+// --verbose 会逐帧打印每块装甲板的类型/ratio/灯条像素长度/距离/重投影，
+// 用来发现“平均距离 10 m，其实是画面边缘反光被误检成 BIG 装甲板”这类问题。
 #include <opencv2/opencv.hpp>
 
 #include <algorithm>
@@ -20,7 +23,8 @@
 int main(int argc, char ** argv)
 {
   if (argc < 3) {
-    std::printf("用法: %s <config.yaml> <video> [max_frames] [--display]\n", argv[0]);
+    std::printf(
+      "用法: %s <config.yaml> <video> [max_frames] [--display] [--verbose]\n", argv[0]);
     return 1;
   }
 
@@ -28,8 +32,14 @@ int main(int argc, char ** argv)
   const std::string video_path = argv[2];
   int max_frames = (argc > 3) ? std::atoi(argv[3]) : 200;
   if (max_frames <= 0) max_frames = 200;
-  const bool display =
-    (argc > 4 && std::string(argv[4]) == "--display") && std::getenv("DISPLAY") != nullptr;
+  bool display = false;
+  bool verbose = false;
+  for (int i = 4; i < argc; ++i) {
+    const std::string flag = argv[i];
+    if (flag == "--display") display = true;
+    if (flag == "--verbose") verbose = true;
+  }
+  display = display && std::getenv("DISPLAY") != nullptr;
 
   tools::logger()->set_level(tools::LogLevel::warn);
 
@@ -73,12 +83,25 @@ int main(int argc, char ** argv)
         distance_sum += armor.distance;
         reproj_sum += armor.reprojection_error;
 
+        const std::string type = armor.type == auto_aim::ArmorType::big ? "BIG" : "small";
+        const std::string text = tools::format(
+          "{} {:.2f}m ratio={:.2f} bars={:.0f}/{:.0f}px {:.1f}px", type, armor.distance,
+          armor.ratio, armor.left.length, armor.right.length, armor.reprojection_error);
+
+        if (verbose) {
+          std::printf(
+            "frame=%d type=%s ratio=%.2f bars=%.1f/%.1f wpx=%.1f center=(%.0f,%.0f) "
+            "dist=%.2fm reproj=%.2fpx\n",
+            frames, type.c_str(), armor.ratio, armor.left.length, armor.right.length,
+            cv::norm(armor.right.center - armor.left.center), armor.center.x, armor.center.y,
+            armor.distance, armor.reprojection_error);
+        }
+
         if (display) {
           tools::draw_points(img, armor.points, cv::Scalar(0, 255, 0), 2);
-          const std::string text =
-            tools::format("{:.2f}m {:.1f}px", armor.distance, armor.reprojection_error);
-          tools::draw_text(img, text, cv::Point(static_cast<int>(armor.center.x) + 6,
-                                                static_cast<int>(armor.center.y) - 6));
+          tools::draw_text(
+            img, text, cv::Point(static_cast<int>(armor.center.x) + 6,
+                                 static_cast<int>(armor.center.y) - 6));
         }
       }
 
