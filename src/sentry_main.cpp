@@ -100,7 +100,9 @@ int main(int argc, char ** argv)
 
     io::Camera camera(config_path);
     io::Gimbal gimbal(config_path);
-    io::Imu imu(config_path);
+    // imu.name=seasky 时直接复用 Gimbal 的 0x0002 姿态（到达时间插值）；
+    // mock/dm 来源会忽略这个指针。
+    io::Imu imu(config_path, &gimbal);
     auto_aim::Transform transform(config_path);
     auto_aim::Detector detector(config_path);
     auto_aim::Solver solver(config_path, transform);

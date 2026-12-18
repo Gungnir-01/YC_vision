@@ -1,15 +1,19 @@
-// io/gimbal.hpp — 下位机云台串口协议（SP）与 Mock
+// io/gimbal.hpp — 下位机云台串口协议（SP / WDU Seasky）与 Mock
 #ifndef IO__GIMBAL_HPP
 #define IO__GIMBAL_HPP
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
+#include <deque>
 #include <mutex>
 #include <string>
 #include <thread>
 
 #include "io/command.hpp"
 #include "io/serial.hpp"
+#include "io/wdu_sentry_protocol.hpp"
+#include "tools/math_tools.hpp"
 
 namespace io
 {
@@ -64,11 +68,36 @@ public:
 
   GimbalState state() const;
 
-  // yaw/pitch 的坐标系与符号约定见 README/command.hpp
+  // Seasky 下位机 0x0002 的 C 板 IMU 姿态，已转换为上位机云台系
+  // （ROS REP-103：x 前、y 左、z 上）的 body(gimbal) -> world 四元数。
+  // 使用接收时间戳做 slerp 插值；Mock 模式下固定返回单位阵。
+  tools::Quaterniond quaternion_at(std::chrono::steady_clock::time_point timestamp) const;
+
+  // 当前协议/模式是否能提供上述姿态（Mock 或 Seasky 协议）。
+  bool supports_attitude() const;
+
+  // yaw/pitch 的坐标系与符号约定见 README/command.hpp。
+  // Seasky 下位机按相对增量消费 yaw/pitch（度），因此 gimbal.angle_mode 必须是 relative。
   void send(const Command & command);
 
 private:
+  enum class Protocol
+  {
+    SP,
+    Seasky
+  };
+
+  struct AttitudeSample
+  {
+    tools::Quaterniond q;
+    std::chrono::steady_clock::time_point timestamp;
+  };
+
   void read_thread();
+  void read_thread_sp();
+  void read_thread_seasky();
+  void push_attitude(
+    const tools::Quaterniond & q, std::chrono::steady_clock::time_point timestamp);
 
   Serial serial_;
   std::thread thread_;
@@ -78,6 +107,14 @@ private:
   GimbalState state_;
   Command last_command_;
   GimbalToVision rx_{};
+
+  mutable std::mutex attitude_mutex_;
+  std::deque<AttitudeSample> attitude_samples_;
+  mutable bool attitude_warned_ = false;
+
+  Protocol protocol_ = Protocol::SP;
+  int link_timeout_ms_ = 500;
+  wdu::Decoder wdu_decoder_;
 
   bool mock_ = false;
   unsigned long long send_count_ = 0;

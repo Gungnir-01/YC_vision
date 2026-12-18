@@ -6,6 +6,7 @@ add_library(io STATIC
   serial.cpp
   gimbal.cpp
   imu.cpp
+  wdu_sentry_protocol.cpp
 )
 
 target_include_directories(io PUBLIC ${PROJECT_SOURCE_DIR})

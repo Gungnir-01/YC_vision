@@ -14,6 +14,30 @@ Gimbal::Gimbal(const std::string & config_path)
   const auto yaml = tools::load(config_path);
   const auto gimbal = yaml["gimbal"];
 
+  const std::string protocol = tools::read<std::string>(gimbal, "protocol", "sp");
+  if (protocol == "sp") {
+    protocol_ = Protocol::SP;
+  } else if (protocol == "seasky") {
+    protocol_ = Protocol::Seasky;
+  } else {
+    throw std::runtime_error(
+      "[Gimbal] unknown gimbal.protocol '" + protocol + "' (expected sp or seasky)");
+  }
+
+  // 下位机只接受相对 Yaw 增量；若配置成绝对角，会在运行时被当成巨大增量累加。
+  const std::string angle_mode = tools::read<std::string>(gimbal, "angle_mode", "absolute");
+  if (protocol_ == Protocol::Seasky && angle_mode != "relative") {
+    throw std::runtime_error(
+      "[Gimbal] gimbal.protocol=seasky requires gimbal.angle_mode=relative; "
+      "the WDU lower adds the received yaw as a delta");
+  }
+
+  link_timeout_ms_ = tools::read<int>(gimbal, "link_timeout_ms", 500);
+  if (link_timeout_ms_ <= 0) {
+    tools::logger()->warn("[Gimbal] invalid link_timeout_ms, fallback to 500 ms");
+    link_timeout_ms_ = 500;
+  }
+
   mock_ = tools::read<bool>(gimbal, "mock", true);
   const double mock_bullet_speed = tools::read<double>(gimbal, "mock_bullet_speed", 25.0);
 
@@ -23,12 +47,13 @@ Gimbal::Gimbal(const std::string & config_path)
   if (mock_) {
     state_.mode = GimbalMode::AUTO_AIM;
     tools::logger()->info(
-      "[Gimbal] mock mode, state fixed at yaw=0, pitch=0, bullet_speed={:.1f} m/s",
-      mock_bullet_speed);
+      "[Gimbal] mock mode (protocol={}), state fixed at yaw=0, pitch=0, bullet_speed={:.1f} m/s",
+      protocol, mock_bullet_speed);
     return;
   }
 
-  const std::string port = tools::read<std::string>(gimbal, "port", "/dev/ttyUSB0");
+  const std::string default_port = protocol_ == Protocol::Seasky ? "/dev/ttyACM0" : "/dev/ttyUSB0";
+  const std::string port = tools::read<std::string>(gimbal, "port", default_port);
   const int baud = tools::read<int>(gimbal, "baud", 921600);
   try {
     serial_.open(port, baud);
@@ -37,7 +62,9 @@ Gimbal::Gimbal(const std::string & config_path)
   }
 
   thread_ = std::thread(&Gimbal::read_thread, this);
-  tools::logger()->info("[Gimbal] serial {} opened at {} baud", port, baud);
+  tools::logger()->info(
+    "[Gimbal] protocol={} serial {} opened at {} baud, link_timeout={} ms", protocol, port, baud,
+    link_timeout_ms_);
 }
 
 Gimbal::~Gimbal()
@@ -53,12 +80,72 @@ GimbalState Gimbal::state() const
   return state_;
 }
 
+bool Gimbal::supports_attitude() const
+{
+  return mock_ || protocol_ == Protocol::Seasky;
+}
+
+tools::Quaterniond Gimbal::quaternion_at(std::chrono::steady_clock::time_point timestamp) const
+{
+  if (mock_) return tools::Quaterniond{};
+
+  std::lock_guard<std::mutex> lock(attitude_mutex_);
+  if (attitude_samples_.empty()) {
+    if (!attitude_warned_) {
+      tools::logger()->warn("[Gimbal] no attitude sample yet, fallback to identity");
+      attitude_warned_ = true;
+    }
+    return tools::Quaterniond{};
+  }
+  if (attitude_samples_.size() == 1) return attitude_samples_.front().q;
+
+  const auto & first = attitude_samples_.front();
+  const auto & last = attitude_samples_.back();
+  if (timestamp <= first.timestamp) return first.q;
+  if (timestamp >= last.timestamp) return last.q;
+
+  for (std::size_t i = attitude_samples_.size() - 1; i > 0; --i) {
+    const auto & b = attitude_samples_[i];
+    const auto & a = attitude_samples_[i - 1];
+    if (timestamp >= a.timestamp && timestamp <= b.timestamp) {
+      const double dt = tools::delta_time(b.timestamp, a.timestamp);
+      const double alpha =
+        dt > 1e-9 ? tools::delta_time(timestamp, a.timestamp) / dt : 0.0;
+      return tools::Quaterniond::slerp(a.q, b.q, alpha);
+    }
+  }
+  return last.q;
+}
+
+void Gimbal::push_attitude(
+  const tools::Quaterniond & q, std::chrono::steady_clock::time_point timestamp)
+{
+  std::lock_guard<std::mutex> lock(attitude_mutex_);
+  attitude_samples_.push_back({q, timestamp});
+  constexpr std::size_t kMaxAttitudeSamples = 2000;
+  while (attitude_samples_.size() > kMaxAttitudeSamples) attitude_samples_.pop_front();
+  attitude_warned_ = false;
+}
+
 void Gimbal::send(const Command & command)
 {
-  // mode 语义（和电控对齐）：
-  //   0 = 不控制，下位机手动
-  //   1 = 控制云台但不允许开火
-  //   2 = 控制云台并允许开火
+  if (protocol_ == Protocol::Seasky) {
+    // WDU 下位机：0x0001，yaw/pitch 为相对增量（度）。
+    // 每次调用只写一帧；不要重发同一个增量，下位机每消费一帧就叠加一次。
+    const auto frame = wdu::encode_aim(command);
+
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      last_command_ = command;
+      ++send_count_;
+    }
+
+    const bool write_ok = mock_ ? true : serial_.write(frame.data(), frame.size());
+    if (!write_ok) tools::logger()->warn("[Gimbal] failed to write Seasky aim frame");
+    return;
+  }
+
+  // 同济 SP 协议（步兵）：mode 0=不控制，1=控制云台，2=控制云台并允许开火。
   // control=false 时即使 fire=true 也只发 mode=0，避免误开火。
   VisionToGimbal tx{};
   tx.mode = command.control ? (command.fire ? 2 : 1) : 0;
@@ -83,7 +170,16 @@ void Gimbal::send(const Command & command)
 
 void Gimbal::read_thread()
 {
-  tools::logger()->info("[Gimbal] read thread started");
+  if (protocol_ == Protocol::Seasky) {
+    read_thread_seasky();
+  } else {
+    read_thread_sp();
+  }
+}
+
+void Gimbal::read_thread_sp()
+{
+  tools::logger()->info("[Gimbal] SP read thread started");
 
   std::uint8_t header[2] = {0, 0};
   int timeouts = 0;
@@ -145,6 +241,69 @@ void Gimbal::read_thread()
     state_ = next;
   }
 
-  tools::logger()->info("[Gimbal] read thread stopped");
+  tools::logger()->info("[Gimbal] SP read thread stopped");
+}
+
+void Gimbal::read_thread_seasky()
+{
+  tools::logger()->info("[Gimbal] Seasky read thread started");
+
+  std::uint8_t buffer[64] = {0};
+  int timeouts = 0;
+  const auto link_timeout = std::chrono::milliseconds(link_timeout_ms_);
+  auto last_status = std::chrono::steady_clock::now();
+
+  while (!quit_) {
+    const int received = serial_.read(buffer, sizeof(buffer));
+    if (received < 0) {
+      tools::logger()->error("[Gimbal] serial read failed, mark lower link idle");
+      std::lock_guard<std::mutex> lock(mutex_);
+      state_.mode = GimbalMode::IDLE;
+      break;
+    }
+
+    const auto now = std::chrono::steady_clock::now();
+    if (received > 0) {
+      timeouts = 0;
+      wdu_decoder_.feed(buffer, static_cast<std::size_t>(received));
+
+      wdu::Frame frame;
+      while (wdu_decoder_.next(frame)) {
+        if (frame.cmd_id != wdu::kCmdStatus) continue; // 0x0004 等当前不使用
+
+        // 姿态与连接状态来自同一帧；先解析好再分别入队/加锁。
+        tools::Quaterniond q;
+        const bool has_attitude = wdu::decode_attitude(frame, q);
+
+        {
+          std::lock_guard<std::mutex> lock(mutex_);
+          if (wdu::decode_status(frame, state_)) last_status = now;
+        }
+        if (has_attitude) push_attitude(q, now);
+      }
+    } else {
+      ++timeouts;
+      if (timeouts % 500 == 0) {
+        tools::logger()->warn("[Gimbal] no serial data ({} timeouts)", timeouts);
+      }
+    }
+
+    if (now - last_status > link_timeout) {
+      bool timed_out = false;
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (state_.mode != GimbalMode::IDLE) {
+          state_.mode = GimbalMode::IDLE;
+          timed_out = true;
+        }
+      }
+      if (timed_out) {
+        tools::logger()->warn(
+          "[Gimbal] lower link timeout (>{} ms), mode -> IDLE", link_timeout_ms_);
+      }
+    }
+  }
+
+  tools::logger()->info("[Gimbal] Seasky read thread stopped");
 }
 }  // namespace io

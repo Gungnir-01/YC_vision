@@ -1,4 +1,4 @@
-// io/imu.hpp — IMU 抽象：Mock 与达妙 DM IMU
+// io/imu.hpp — IMU 抽象：Mock / 达妙 DM IMU / 下位机 WDU Seasky IMU
 #ifndef IO__IMU_HPP
 #define IO__IMU_HPP
 
@@ -10,6 +10,8 @@
 
 namespace io
 {
+class Gimbal;
+
 class ImuBase
 {
 public:
@@ -22,7 +24,8 @@ public:
 class Imu
 {
 public:
-  explicit Imu(const std::string & config_path);
+  // gimbal 仅在 imu.name=seasky 时使用；其他来源可传 nullptr。
+  explicit Imu(const std::string & config_path, Gimbal * gimbal = nullptr);
   ~Imu();
 
   Imu(const Imu &) = delete;

@@ -10,6 +10,7 @@
 #include <stdexcept>
 #include <thread>
 
+#include "io/gimbal.hpp"
 #include "io/serial.hpp"
 #include "tools/crc.hpp"
 #include "tools/logger.hpp"
@@ -38,6 +39,20 @@ public:
 private:
   double yaw_speed_ = 0.0;
   std::chrono::steady_clock::time_point start_;
+};
+
+class GimbalImu : public ImuBase
+{
+public:
+  explicit GimbalImu(Gimbal & gimbal) : gimbal_(gimbal) {}
+
+  tools::Quaterniond imu_at(std::chrono::steady_clock::time_point timestamp) override
+  {
+    return gimbal_.quaternion_at(timestamp);
+  }
+
+private:
+  Gimbal & gimbal_;
 };
 
 #pragma pack(push, 1)
@@ -212,7 +227,7 @@ private:
 };
 }  // namespace
 
-Imu::Imu(const std::string & config_path)
+Imu::Imu(const std::string & config_path, Gimbal * gimbal)
 {
   const auto yaml = tools::load(config_path);
   const auto imu = yaml["imu"];
@@ -224,6 +239,18 @@ Imu::Imu(const std::string & config_path)
     tools::logger()->info("[Imu] mock mode, yaw_speed={:.3f} rad/s", yaw_speed);
   } else if (name == "dm") {
     imu_ = std::make_unique<DmImu>(config_path);
+  } else if (name == "seasky") {
+    if (gimbal == nullptr) {
+      throw std::runtime_error(
+        "imu.name=seasky 需要传入 io::Gimbal（由 sentry_main 构造并共享下位机串口）");
+    }
+    if (!gimbal->supports_attitude()) {
+      throw std::runtime_error(
+        "imu.name=seasky 需要 gimbal.protocol=seasky（或 mock 云台），当前 Gimbal 没有可用的 0x0002 姿态");
+    }
+    imu_ = std::make_unique<GimbalImu>(*gimbal);
+    tools::logger()->info(
+      "[Imu] WDU lower IMU source: 0x0002 EKF attitude, arrival-time slerp interpolation");
   } else {
     throw std::runtime_error("未知 imu.name: " + name);
   }
