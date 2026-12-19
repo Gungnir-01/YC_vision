@@ -101,6 +101,8 @@ std::list<Target> Tracker::track(
     // 这样可以显著降低单帧误检造成的“假锁定”。
     target_ = Target(params_);
     target_.init(*candidate, timestamp);
+    tracked_armor_ = *candidate;
+    has_tracked_armor_ = true;
     state_ = State::tracking;
     temp_lost_count_ = 0;
     detect_count_ = 0;
@@ -130,6 +132,8 @@ std::list<Target> Tracker::track(
   }
 
   target_.update(*matched, timestamp);
+  tracked_armor_ = *matched;
+  has_tracked_armor_ = true;
   if (target_.diverged()) {
     tools::logger()->warn("[Tracker] target diverged, reset");
     state_ = State::lost;
@@ -227,5 +231,10 @@ const Armor * Tracker::associate(
   return best;
 }
 
-void Tracker::reset_target() { target_ = Target(params_); }
+void Tracker::reset_target()
+{
+  target_ = Target(params_);
+  tracked_armor_ = Armor{};
+  has_tracked_armor_ = false;
+}
 }  // namespace auto_aim

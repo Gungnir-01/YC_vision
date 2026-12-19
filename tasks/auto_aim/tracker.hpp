@@ -31,6 +31,13 @@ public:
 
   std::string state() const;
 
+  // 最近一次锁定/关联到的装甲板（含 2D 灯条/角点与 PnP 结果），仅供调试窗口高亮。
+  // tracking 时为当前帧观测；temp_lost 时保留最后一次观测；lost 时返回 nullptr。
+  const Armor * tracked_armor() const
+  {
+    return has_tracked_armor_ ? &tracked_armor_ : nullptr;
+  }
+
 private:
   enum class State
   {
@@ -62,6 +69,9 @@ private:
   int temp_lost_count_ = 0;
   bool candidate_valid_ = false;
   cv::Vec3d candidate_xyz_;
+
+  Armor tracked_armor_;
+  bool has_tracked_armor_ = false;
 
   std::chrono::steady_clock::time_point last_timestamp_;
 };

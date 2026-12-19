@@ -167,6 +167,7 @@ min/avg/max interval = 8.278 / 8.335 / 8.418 ms
 
 - 新增 `configs/sentry_track_winbridge.yaml`：真实 WDU 下位机、`gimbal.mock: false`、`aimer.auto_fire: false`，只测 Yaw 追踪。
 - 实测：相机约 30 fps；下位机串口按 by-id 打开；日志出现 `target=tracking`、`armors=1`、Yaw 命令约 `-1.7~-3.5°`，实车确认**跟随方向正确**，`fire=false`。完整步骤、串口 by-id 和日志见 [WDU 哨兵上下位机联调](WDU哨兵上下位机联调.md)。
+- 实时窗口：`./build/sentry_main configs/sentry_track_winbridge.yaml --display` 会显示相机画面、候选框、绿色 `LOCKED` 锁定框（短暂丢失为橙色 `TEMP LOST`）和 HUD；`q`/`ESC` 退出。画面可离线用 `auto_aim_offline_test ... --display` 复用同一渲染。
 - 联调中发现并修复：**Bayer 顺序**。`BayerRG8`（RGGB）必须映射到 OpenCV `COLOR_BayerBG2BGR`；原 `COLOR_BayerRG2BGR` 会把 R/B 互换，使蓝色灯条显示成红色。`io/hikrobot_camera.cpp` 和 `io/winbridge_camera.cpp` 已同步修正。
 - 本次低照度环境：2 ms/0 dB 全黑，需 30 ms/10 dB；纯蓝灯灰度仅约 20~29，测试配置临时用 `detector.threshold: 20`。**该曝光/阈值只适用于本次环境，换场地后必须重调。**
 

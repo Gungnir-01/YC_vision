@@ -21,15 +21,13 @@
 #include <string>
 
 #include "io/command.hpp"
+#include "src/aim_view.hpp"
 #include "tasks/auto_aim/aimer.hpp"
 #include "tasks/auto_aim/detector.hpp"
 #include "tasks/auto_aim/solver.hpp"
 #include "tasks/auto_aim/tracker.hpp"
 #include "tasks/auto_aim/transform.hpp"
-#include "tools/format.hpp"
-#include "tools/img_tools.hpp"
 #include "tools/logger.hpp"
-#include "tools/math_tools.hpp"
 
 int main(int argc, char ** argv)
 {
@@ -83,9 +81,17 @@ int main(int argc, char ** argv)
     double reproj_sum = 0.0;
     double distance_sum = 0.0;
 
+    double display_fps = 0.0;
+    auto last_frame_time = std::chrono::steady_clock::now();
     cv::Mat img;
     while (frames < max_frames && capture.read(img)) {
       const auto timestamp = std::chrono::steady_clock::now();
+      const double frame_dt = std::chrono::duration<double>(timestamp - last_frame_time).count();
+      last_frame_time = timestamp;
+      if (frame_dt > 1e-6) {
+        const double instant_fps = 1.0 / frame_dt;
+        display_fps = display_fps > 0.0 ? 0.9 * display_fps + 0.1 * instant_fps : instant_fps;
+      }
       ++frames;
 
       auto armors = detector.detect(img);
@@ -107,23 +113,17 @@ int main(int argc, char ** argv)
       if (command.fire) ++fire_frames;
 
       if (display) {
-        for (const auto & armor : armors) {
-          if (!armor.solved) continue;
-          tools::draw_points(img, armor.points, cv::Scalar(0, 255, 0), 2);
-          tools::draw_text(
-            img,
-            tools::format("{:.2f}m {:.1f}px", armor.distance, armor.reprojection_error),
-            cv::Point(static_cast<int>(armor.center.x) + 6,
-                      static_cast<int>(armor.center.y) - 6));
-        }
-        tools::draw_text(
-          img,
-          tools::format(
-            "{} cmd=({:.1f},{:.1f}) fire={}", tracker.state(),
-            tools::rad2deg(command.yaw), tools::rad2deg(command.pitch), command.fire),
-          cv::Point(20, 40), cv::Scalar(0, 255, 255), 0.8, 2);
-        cv::imshow("auto_aim_offline_test", img);
-        if (cv::waitKey(1) == 'q') break;
+        aim_view::Info info;
+        info.robot = "OFFLINE";
+        info.gimbal_mode = "AUTO_AIM";
+        info.tracker_state = tracker.state();
+        info.armors = static_cast<int>(armors.size());
+        info.fps = display_fps;
+        info.latency_ms = -1.0; // 离线回放没有真实相机延迟
+        info.distance_m = targets.empty() ? 0.0 : targets.front().distance();
+        aim_view::draw(
+          img, armors, tracker.tracked_armor(), targets, command, info);
+        if (!aim_view::show(img, "YC_vision Offline [q/ESC]")) break;
       }
     }
 

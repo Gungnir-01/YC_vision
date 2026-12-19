@@ -306,13 +306,21 @@ flags 映射：
    C:\Users\Jesse\AppData\Local\Programs\Python\Python312\python.exe `
      tools\wsl_camera_bridge\win_camera_feed.py --fps 30 --exposure-us 30000 --gain 10
    ```
-5. WSL 侧：
+5. WSL 侧（加 `--display` 打开实时画面窗口；`q`/`ESC` 退出）：
    ```bash
-   ./build/sentry_main configs/sentry_track_winbridge.yaml
+   ./build/sentry_main configs/sentry_track_winbridge.yaml --display
    ```
    先保持 SWA 上拨；确认日志出现 `Gimbal protocol=seasky ... opened`、
    `Imu WDU lower IMU source`、`WinBridge first frame` 后，再按本文第 4/5 节
    下拨 SWA/SWB 使能接管。
+
+   窗口会显示：相机画面、候选装甲板（细黄框）、锁定目标（粗绿框 + `LOCKED` + 距离）、
+   短暂丢失时保留的最后目标（粗橙框 + `TEMP LOST`），以及顶部 HUD（模式/FPS/延迟/距离/
+   Yaw·Pitch 命令/开火状态）。未接管（IDLE）时也显示相机画面并提示等待 SWA+SWB。
+   窗口文字为 OpenCV 英文字体；下图是离线回放同一段实拍蓝灯目标的窗口效果，
+   实时模式下 HUD 会显示 `SENTRY` 和真实 FPS/latency：
+
+   ![实车追踪调试窗口（离线回放实拍目标）](images/sentry_tracking_window.png)
 
 **实测结果（19:53:04 启动）**：
 

@@ -93,7 +93,7 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 ## 2. 目录与四层架构
 
 ```text
-src/                   应用层： infantry_main.cpp / sentry_main.cpp
+src/                   应用层： infantry_main.cpp / sentry_main.cpp / aim_view.*（实时调试窗口）
 tasks/auto_aim/        功能层： 识别器/分类器/估计器/决策器/坐标变换器
   armor.*              灯条、装甲板数据结构
   classifier.*         阶段一：红蓝颜色判断
@@ -108,6 +108,7 @@ io/                    硬件抽象层
   mock_camera.*        合成装甲板画面
   usb_camera.*         OpenCV V4L2 相机
   hikrobot_camera.*    海康 USB3 工业相机（MVS SDK，MV-CS016-10UC）
+  winbridge_camera.*   Windows MVS 取图 -> TCP -> WSL 相机桥接（见 docs/WSL相机桥接.md）
   serial.*             POSIX termios 串口
   gimbal.*             SP / WDU Seasky 双协议 + CRC + Mock
   wdu_sentry_protocol.* WDU 哨兵 Seasky 编解码与流式解析
@@ -307,12 +308,42 @@ export LD_LIBRARY_PATH=/opt/MVS/lib/64:$LD_LIBRARY_PATH
 
 - 日志同时写控制台和 `logs/YYYY-MM-DD_HH-MM-SS.log`；可用 `YC_LOG_DIR` 指定目录。
 - 默认 1 秒一条摘要：fps、帧数、装甲板数、平均重投影、目标状态、距离、命令角、fire、采集延迟。
-- `--display` 或 `debug.show: true` 打开调试窗口（需要 DISPLAY）。
+- `--display` 或 `debug.show: true` 打开实时调试窗口（需要 DISPLAY/WSLg），显示相机画面与锁定目标，详见下面「实时调试窗口」。
 - 目标丢失：Tracker 进入 `temp_lost` 时仍可用预测继续控制，但 `updated=false` 时禁止开火；超过 `max_temp_lost_count` 后发送不控制，下位机回手动。
 - 相机 2 秒无帧、串口错误、IMU 无数据都会限频告警，主循环不因单次错误崩溃。
 - **Mock 云台状态是静态的**（不模拟低层动力学），所以 Mock 下只有目标接近云台中心时 `fire` 才为 true；这用于验证决策逻辑，不代表实车跟随效果。
 - Mock 目标自身有横向和垂直正弦运动（±0.45 m / ±0.2 m），静态云台下 1 Hz 摘要经常刚好落在“命令角超过 2°/3° 容差”的时刻，所以日志里看到 `fire=false` 是正常的；`pipeline_test` 已经断言过 fire 能触发。
   想看逐帧开火判定：`./build/infantry_main configs/infantry.yaml --frames=120 --log-level=debug 2>&1 | grep Aimer`。
+
+### 实时调试窗口（`--display`）
+
+```bash
+# 哨兵实车云台追踪（Windows 先运行 tools\wsl_camera_bridge\win_camera_feed.py）
+./build/sentry_main configs/sentry_track_winbridge.yaml --display
+
+# 步兵 / Mock / 离线视频回放
+./build/infantry_main configs/infantry.yaml --display
+./build/auto_aim_offline_test configs/sentry_track_winbridge.yaml data/xxx.avi 300 --display
+```
+
+窗口内容：
+
+- **相机实时画面**（无相机时显示 Mock 合成图）；
+- **细黄框**：所有已解算的候选装甲板；
+- **粗绿框 + `LOCKED`**：当前锁定目标（`tracking`），含大小板类型与距离；
+- **粗橙框 + `TEMP LOST`**：短暂丢失时保留的最后锁定位置；
+- **顶部 HUD**：`SENTRY/INFANTRY | mode | FPS | latency | armors`，第二行 `TARGET: tracking/temp_lost/lost | dist | yaw | pitch | fire`；
+- **左下角**：`q / ESC: quit`。
+
+使用说明：
+
+- 按 `q` / `ESC` 或点击窗口关闭按钮退出；窗口默认缩到约 1200×900 并尽量移到可见区域，可拖拽缩放。
+- 云台未进入 `AUTO_AIM`（IDLE）时也显示相机画面，HUD 提示等待 SWA+SWB 接管；此时不跑检测/跟踪。
+- 窗口文字用 OpenCV 英文字体：`LOCKED`=已锁定，`TEMP LOST`=短暂丢失，`fire`=开火判定（`OFF` 表示不会开火）。
+- 需要 `DISPLAY`（WSLg 下已实测）；无 `DISPLAY` 时只告警并退回无窗口运行。
+- `auto_aim_offline_test --display` 共用同一套渲染；离线回放没有真实相机延迟，HUD 中 `latency` 显示 `--`。
+
+![实时调试窗口（离线回放实拍蓝灯目标；实时模式 HUD 显示 SENTRY/INFANTRY 与真实 FPS/latency）](docs/images/sentry_tracking_window.png)
 
 ### 性能基线
 

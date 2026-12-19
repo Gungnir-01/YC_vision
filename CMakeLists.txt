@@ -54,12 +54,18 @@ add_subdirectory(tools)
 add_subdirectory(io)
 add_subdirectory(tasks/auto_aim)
 
+# 实时调试窗口：相机画面 + 候选/锁定目标 + HUD（--display）
+add_library(aim_view STATIC src/aim_view.cpp)
+target_include_directories(aim_view PUBLIC ${PROJECT_SOURCE_DIR})
+target_link_libraries(aim_view PUBLIC auto_aim io tools ${OpenCV_LIBS})
+yc_enable_warnings(aim_view)
+
 add_executable(infantry_main src/infantry_main.cpp)
-target_link_libraries(infantry_main PRIVATE auto_aim io tools ${OpenCV_LIBS} Threads::Threads)
+target_link_libraries(infantry_main PRIVATE aim_view auto_aim io tools ${OpenCV_LIBS} Threads::Threads)
 yc_enable_warnings(infantry_main)
 
 add_executable(sentry_main src/sentry_main.cpp)
-target_link_libraries(sentry_main PRIVATE auto_aim io tools ${OpenCV_LIBS} Threads::Threads)
+target_link_libraries(sentry_main PRIVATE aim_view auto_aim io tools ${OpenCV_LIBS} Threads::Threads)
 yc_enable_warnings(sentry_main)
 
 # 后续阶段逐步加入：
@@ -101,7 +107,7 @@ set_tests_properties(sentry_mock PROPERTIES WORKING_DIRECTORY ${PROJECT_SOURCE_D
 set_tests_properties(wdu_sentry_link_test PROPERTIES WORKING_DIRECTORY ${PROJECT_SOURCE_DIR} TIMEOUT 30)
 
 add_executable(auto_aim_offline_test tests/auto_aim_offline_test.cpp)
-target_link_libraries(auto_aim_offline_test PRIVATE auto_aim io tools ${OpenCV_LIBS} Threads::Threads)
+target_link_libraries(auto_aim_offline_test PRIVATE aim_view auto_aim io tools ${OpenCV_LIBS} Threads::Threads)
 yc_enable_warnings(auto_aim_offline_test)
 
 add_executable(camera_record_test tests/camera_record_test.cpp)
