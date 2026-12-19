@@ -10,7 +10,7 @@
 
 | 项目 | 建议 |
 |---|---|
-| 操作系统 | **NUC 原生 Ubuntu 22.04 / 24.04** 最稳；当前开发机是 WSL Ubuntu 26.04，官方支持可能滞后 |
+| 操作系统 | **NUC 原生 Ubuntu 22.04 / 24.04** 最稳；当前开发机是 WSL Ubuntu 24.04（MVS 5.1.1 已安装，但 usbipd 直连 U3V 失败，见 [WSL 相机桥接](<WSL相机桥接.md>)） |
 | SDK 大版本 | 官网当前 **MVS Linux 5.x**（例如 MVS V5.1.1 / Build 2026 年；下载页会持续更新） |
 | 最低可用 | **MVS 4.6.1 及以上**；本项目代码已用 **MVS 4.1.2.2** 的头文件/库编译通过，说明所用 API 在 4.1.2.2 已存在 |
 | 不建议 | 2.x / 3.x 老版本；Ubuntu 26.04 上强行装旧包；只装 Runtime 不装完整 MVS |
@@ -37,14 +37,14 @@
 原因：
 
 - 相机是 USB3 Vision，带宽 1440×1080 BayerRG8 @120 fps ≈ 187 MB/s，@200 fps ≈ 311 MB/s；
-- WSL 的 USB/IP 转发带宽和延迟不稳定，不适合做精度测试；
+- WSL 的 USB/IP 转发带宽和延迟不稳定，不适合做精度测试；本机实测 U3V 相机甚至无法在 WSL 内 `OpenDevice`（`0x80000301`）；
 - NUC 原生 Ubuntu 直接插 USB3 口，MVS 驱动/udev 支持最好。
 
-### 2.2 开发机 WSL：只建议做编译验证
+### 2.2 开发机 WSL：编译验证 + winbridge 联调
 
-当前开发机是 Ubuntu 26.04，可能超出 MVS 官方支持列表。可以尝试安装用于编译，但**不要把 WSL 取图结果当作实车精度依据**。
+当前开发机是 WSL Ubuntu 24.04，MVS 5.1.1（SDK 4.9.0.3）已安装，可参与编译；Windows 原生 MVS 已实测 120 fps。**WSL 内通过 usbipd 直连 U3V 相机会在 `MV_CC_OpenDevice` 处超时**，联调请用 [WSL 相机桥接](<WSL相机桥接.md>)（`winbridge`）。**不要把 WSL 的取图结果当作实车精度依据**。
 
-如果开发机只是写代码/跑 Mock/离线视频，**完全不需要装 MVS SDK**。
+如果开发机只是写代码/跑 Mock/离线视频，**完全不需要装 MVS SDK**；跑 `winbridge` 只需要 Windows 侧 MVS。
 
 ---
 
@@ -190,15 +190,20 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DMVS_SDK_ROOT=/opt/MVS
 cmake --build build -j"$(nproc)"
 ```
 
-没有相机时运行 `sentry_hik.yaml` 会报 `MV_CC_EnumDevices` 失败，这是**预期**，不影响编译验证。
+没有相机或相机未接入 WSL 时运行 `sentry_hik.yaml` 会报 `MV_CC_EnumDevices` 失败，这是**预期**，不影响编译验证；本机 WSL 联调请用 `configs/*_winbridge.yaml`。
 
-### 4.2 WSL 直连 USB3 相机（不推荐用于精度）
+### 4.2 WSL 直连 USB3 相机（本机实测失败；改用 winbridge）
 
-Windows 主机安装 `usbipd-win` 后，管理员 PowerShell：
+> **实测结论（2026-12-19，MV-CS016-10UC + usbipd-win 5.3.0 + WSL2 Ubuntu 24.04）**：
+> usbipd 能绑定/attach，`lsusb` 能看到 `2bdf:0001`，MVS 也能枚举；但 `MV_CC_OpenDevice` 在 U3V 引导命令的 24 字节 bulk OUT 处超时，返回 `0x80000301`（`MV_E_USB_WRITE`）。同一台相机在 Windows 原生 MVS 下正常 120 fps。attach 后再 detach，Windows MVS 也会暂时打不开，需要物理重插相机才能恢复。
+>
+> 失败原因与可用替代方案见 [WSL 相机桥接](<WSL相机桥接.md>)；WSL 联调请使用 `configs/*_winbridge.yaml` + `tools/wsl_camera_bridge/win_camera_feed.py`，不要把正式链路建立在 usbipd U3V 上。
+
+如需复现/排查，Windows 管理员 PowerShell：
 
 ```powershell
 usbipd list
-usbipd bind --busid <相机的BUSID>
+usbipd bind --busid <相机的BUSID> --force   # USBPcap 警告时按提示加 --force
 usbipd attach --wsl --busid <相机的BUSID>
 ```
 
@@ -206,15 +211,17 @@ WSL 内：
 
 ```bash
 lsusb               # 应看到 Hikrobot / 2bdf
+./build/camera_record_test configs/sentry_hik.yaml data/quick.avi 120 60   # 本机会报 0x80000301
 ```
 
-然后在 WSL 安装 Linux 版 MVS，重新 `cmake -DMVS_SDK_ROOT=/opt/MVS`。建议降低 fps/ROI 只做数据采集：
+测试后恢复 Windows：
 
-```bash
-./build/camera_record_test configs/sentry_hik.yaml data/quick.avi 120 60
+```powershell
+usbipd detach --busid <相机的BUSID>
+# 若 MVS 仍报 0x80000301：物理拔插相机或换 USB3 口
 ```
 
-> USB3 带宽和数据量较大，WSL USB/IP 可能丢帧；真实精度测试回 NUC。
+> 真实精度/实时性测试仍回 NUC 原生 Ubuntu；WSL 侧用 winbridge 只做联调与录数据。
 
 ---
 

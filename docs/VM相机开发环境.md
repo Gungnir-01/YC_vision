@@ -3,6 +3,8 @@
 > 场景：只有一台 MV-CS016-10UC，步兵/哨兵同规格；暂时没有 NUC 上位机；开发机是 WSL，电脑上有 VMware + Ubuntu 24.04 虚拟机。
 >
 > 结论：**VM 可以作为临时“上位机”用来接相机、录数据、打磨传统视觉；但最终精度/实时性仍要在 NUC 原生 Ubuntu 上复测。**
+>
+> 2026-12-19 更新：本机实测 **WSL + usbipd 直连 U3V 相机失败**（`MV_CC_OpenDevice` 报 `0x80000301`，且 detach 后需物理重插相机）。如果不想开 VM，可改用 Windows 取图 → WSL 的 `winbridge` 方案，见 [WSL 相机桥接](<WSL相机桥接.md>)。
 
 ---
 

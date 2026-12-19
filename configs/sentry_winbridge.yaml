@@ -1,0 +1,115 @@
+# ============================================================
+# 哨兵 WSL 桥接相机配置：Windows 原生 MVS 取图 -> TCP -> WSL 算法
+# 相机：海康机器人 MV-CS016-10UC（Sony IMX273, 1440x1080, BayerRG8）
+# 镜头：MVL-HF0628M-6MPE（6 mm 定焦，手动光圈/对焦，赛前锁死）
+#
+# 为什么用 winbridge：
+#   WSL2 下 usbipd 转发 USB3 Vision 相机时，U3V 命令通道超时（0x80000301），
+#   相机无法在 WSL 内直接 OpenDevice；改由 Windows 侧 MVS 取图后送入 WSL。
+#   测试与原理见 docs/WSL相机桥接.md。
+#
+# 运行方式：
+#   1. Windows 侧（MVS 空闲时）：python tools\wsl_camera_bridge\win_camera_feed.py
+#   2. WSL 侧：
+#        ./build/sentry_main configs/sentry_winbridge.yaml
+#        ./build/camera_record_test configs/sentry_winbridge.yaml data/cap.avi 300 120
+#   曝光/增益/帧率在 Windows 脚本参数里设置，默认 120 fps / 2000 us / 0 dB。
+#
+# 使用前必须做：用自家标定板重标内参/畸变，并标定相机->云台外参、云台->IMU 安装矩阵。
+# 正式实车/高精度测试仍建议在 NUC 原生 Ubuntu 上直连相机，本配置用于 WSL 开发联调。
+#
+# 本文件默认让云台走 Mock（Gimbal Mock 时 IMU 源返回恒等姿态），便于单独验证相机链路；
+# 接电控后把 gimbal.mock 改为 false；imu.name 已默认 seasky（下位机 C 板 IMU）。
+# WDU 哨兵云台协议已配为 gimbal.protocol=seasky + angle_mode=relative；
+# 控制权在下位机 SWB（下拨且 SWA 使能后上位机才进入自瞄）。
+# ============================================================
+enemy_color: blue
+
+camera:
+  name: winbridge              # Windows MVS 取图 -> TCP -> WSL；见 docs/WSL相机桥接.md
+  winbridge:
+    port: 5720                 # 与 tools/wsl_camera_bridge/win_camera_feed.py --port 一致
+    width: 1440
+    height: 1080
+    pixel_format: BayerRG8     # 仅支持 8-bit Bayer；必须与 Windows 端 PixelFormat 一致
+    timeout_ms: 1000           # 单帧接收超时；无帧时采集线程会重试
+  # 取图参数（曝光/增益/帧率）由 Windows 端脚本设置，默认与 hik 配置一致：
+  #   win_camera_feed.py --fps 120 --exposure-us 2000 --gain 0
+
+# 6 mm 镜头 + 3.45 um 像元的初始内参估计，仅用于跑通；必须重标。
+# 实车还要填相机->云台旋转/平移（下面是占位值，不能直接用于比赛）。
+transform:
+  camera_matrix: [1739.1304347826087, 0, 720.0, 0, 1739.1304347826087, 540.0, 0, 0, 1]
+  distort_coeffs: [0, 0, 0, 0, 0]
+  # 相机系(x右,y下,z前) -> 云台系(x前,y左,z上) 的“理想轴线”占位：
+  # 实车必须用标定板/工装测出真实安装旋转和平移，不能直接用这组。
+  R_camera2gimbal: [0, 0, 1, -1, 0, 0, 0, -1, 0]
+  t_camera2gimbal: [0, 0, 0]
+  # C 板 IMU 与云台正向安装，q_C 会在 Gimbal 内按 README 转成云台 ROS 系；
+  # 若改用达妙 IMU，需要重新标定这个安装矩阵。
+  R_gimbal2imubody: [1, 0, 0, 0, 1, 0, 0, 0, 1]
+
+detector:
+  threshold: 150
+  max_angle_error: 45
+  min_lightbar_ratio: 1.5
+  max_lightbar_ratio: 20.0
+  min_lightbar_length: 8
+  min_lightbar_area: 0        # px^2，0=不启用；反光/装订环误检时可试 30~80
+  min_armor_ratio: 1.0
+  max_armor_ratio: 5.0
+  max_side_ratio: 1.5
+  max_rectangular_error: 25
+  big_armor_ratio: 3.0
+
+solver:
+  lightbar_length: 0.056
+  small_armor_width: 0.135
+  big_armor_width: 0.230
+  refine_pnp: true
+  max_reprojection_error_px: 20.0
+
+tracker:
+  battle_mode: 3v3
+  min_detect_count: 3
+  max_temp_lost_count: 15
+  association_radius: 1.0
+  accel_noise: 5.0
+  measurement_noise: 0.05
+  max_speed: 20.0
+
+aimer:
+  yaw_offset: 0.0
+  pitch_offset: 0.0
+  aim_delay: 0.02
+  auto_fire: true
+  first_tolerance: 3.0
+  second_tolerance: 2.0
+  judge_distance: 2.0
+  air_resistance_k: 0.016    # 1/s，线性阻力；Climber/RMCV 经验初值，必须实测标定；0=真空
+  air_temperature_c: 20.0          # degC，当前赛场温度（启动时读取）
+  air_pressure_kpa: 101.325        # kPa，当前赛场气压
+  air_reference_temperature_c: 20.0     # k_ref 标定时的参考温度
+  air_reference_pressure_kpa: 101.325   # k_ref 标定时的参考气压
+
+gimbal:
+  mock: true                   # 接电控后改为 false
+  protocol: seasky             # WDU-Y-Crane-Sentry 下位机；步兵/同济电控用 sp
+  port: /dev/ttyACM0           # 下位机 USB VCP；建议用 udev/by-id 固定，避免 ttyACM 编号漂移
+  baud: 921600                 # VCP 下波特率不生效
+  angle_mode: relative         # WDU 下位机按相对增量消费 0x0001 yaw，必须 relative
+  link_timeout_ms: 500         # 超过该时间没有合法 0x0002 状态帧则回落 IDLE
+  mock_bullet_speed: 25.0
+
+imu:
+  name: seasky                 # 下位机 0x0002 姿态；dm=达妙 IMU；mock=模拟
+  # 以下串口配置仅 imu.name=dm 时使用；必须与下位机 gimbal.port 不同
+  port: /dev/ttyACM1
+  baud: 921600
+  mock_yaw_speed: 0.0
+
+debug:
+  show: false
+  log_level: info
+  max_frames: 0
+  log_interval: 1.0

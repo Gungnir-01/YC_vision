@@ -13,6 +13,7 @@ RoboMaster 第一年视觉系统（步兵 + 哨兵共用一套代码）。
 > - [待改进与精度提升](<docs/待改进与精度提升.md>)：量化指标、P0/P1/P2 路线
 > - [MVS SDK 安装指南](<docs/MVS_SDK安装指南.md>)：海康相机环境从零安装与排查
 > - [VM 相机开发环境](<docs/VM相机开发环境.md>)：没有 NUC 时用 VMware Ubuntu 24.04 接相机采数据
+> - [WSL 相机桥接](<docs/WSL相机桥接.md>)：usbipd 直连失败的原因、实测记录与 Windows→WSL 取图方案
 
 ---
 
@@ -22,13 +23,13 @@ RoboMaster 第一年视觉系统（步兵 + 哨兵共用一套代码）。
 
 | 项目 | 当前机器实测 | 代码要求 |
 |---|---|---|
-| 系统 | Ubuntu 26.04.1 LTS (resolute), x86_64 | Linux / WSL2 |
-| 编译器 | GCC 15.2.0 | GCC ≥ 9（C++17） |
-| CMake | 4.2.3 | ≥ 3.16 |
-| OpenCV | 4.10.0（FFMPEG=YES, GUI=QT5） | ≥ 4.5 |
+| 系统 | Ubuntu 24.04.5 LTS (noble), x86_64 / WSL2 | Linux / WSL2 |
+| 编译器 | GCC 13.3.0 | GCC ≥ 9（C++17） |
+| CMake | 3.28.3 | ≥ 3.16 |
+| OpenCV | 4.6.0（FFMPEG=YES, GUI=QT5） | ≥ 4.5 |
 | Eigen / yaml-cpp / fmt / spdlog | 未安装开发头文件 | **本方案不依赖** |
-| 海康 MVS SDK | 当前未安装 | 哨兵 MV-CS016-10UC 实车需要；可选 |
-| 相机 / 串口设备 | 当前未发现 /dev/video*、ttyUSB*、ttyACM* | 默认 Mock |
+| 海康 MVS SDK | 5.1.1（SDK 4.9.0.3），`/opt/MVS` | 哨兵 MV-CS016-10UC 实车需要；可选 |
+| 相机 / 串口设备 | 海康 MV-CS016-10UC 已接入（Windows 原生 120 fps；WSL 用 `winbridge`）/ 无串口 | 默认 Mock |
 
 ```bash
 cd ~/YC_vision
@@ -207,12 +208,12 @@ scripts/check_env.sh   环境检查
 
 ## 4. 配置说明
 
-`configs/infantry.yaml`、`configs/sentry.yaml`（Mock）与 `configs/infantry_hik.yaml`、`configs/sentry_hik.yaml`（海康 CS016 实车）结构一致：
+`configs/infantry.yaml`、`configs/sentry.yaml`（Mock）与 `configs/infantry_hik.yaml`、`configs/sentry_hik.yaml`（海康 CS016 实车）、`configs/infantry_winbridge.yaml`、`configs/sentry_winbridge.yaml`（WSL 桥接）结构一致：
 
 | 分组 | 关键项 |
 |---|---|
 | `enemy_color` | `blue` / `red`，Tracker 只跟踪敌方颜色 |
-| `camera` | `name: mock|usb|hikrobot|mindvision`、`usb.*`、`hikrobot.*`、`mock.*` |
+| `camera` | `name: mock|usb|hikrobot|winbridge|mindvision`、`usb.*`、`hikrobot.*`、`winbridge.*`、`mock.*` |
 | `transform` | 相机内参、畸变、`R_camera2gimbal`、`t_camera2gimbal`、`R_gimbal2imubody` |
 | `detector` | 二值化阈值、灯条/装甲板几何阈值、大小板比例阈值 |
 | `solver` | 灯条长度、大小板宽度、`refine_pnp`、`max_reprojection_error_px` |
@@ -225,7 +226,7 @@ scripts/check_env.sh   环境检查
 ### 接真实硬件
 
 1. **USB 相机**：`camera.name: usb`，确认 `camera.usb.device`、分辨率、fps；比赛必须锁曝光/增益（`auto_exposure: false`）。
-2. **海康工业相机**：步兵用 `configs/infantry_hik.yaml`，哨兵用 `configs/sentry_hik.yaml`，见下面「海康 MV-CS016-10UC」一节。
+2. **海康工业相机**：步兵用 `configs/infantry_hik.yaml`，哨兵用 `configs/sentry_hik.yaml`；WSL 联调用 `configs/infantry_winbridge.yaml` / `configs/sentry_winbridge.yaml`（Windows 侧取图，见 [WSL 相机桥接](<docs/WSL相机桥接.md>)）。详见下面「海康 MV-CS016-10UC」一节。
 3. **串口**：`gimbal.mock: false`，填 `gimbal.port` 和 `baud`；确认当前用户在 `dialout`/`video` 组。步兵用 `protocol: sp` / `angle_mode: relative`；WDU 哨兵用 `protocol: seasky` / `angle_mode: relative`，端口通常为下位机 USB VCP `/dev/ttyACM*`，建议用 `/dev/serial/by-id` 或 udev 固定。上电顺序、SWB 接管和已知限制见 [WDU 联调文档](<docs/WDU哨兵上下位机联调.md>)。
 4. **哨兵 IMU**：默认 `imu.name: seasky`，直接使用下位机 `0x0002` 的 C 板 EKF 姿态（200 Hz，到达时间插值），不需要额外 IMU 串口；C 板与云台正向安装时 `R_gimbal2imubody` 为单位阵。若要改用达妙 IMU：设 `imu.name: dm`，填 `imu.port`/`baud` 与 `R_gimbal2imubody`，并确保 `imu.port` 不与下位机 `gimbal.port` 冲突。
 5. **标定**：`transform.*` 中的数值是占位值，必须用自家相机重新标定内参/畸变，并手工量准 `R_camera2gimbal`、`t_camera2gimbal`。否则 PnP 距离和角度一定不准。
@@ -237,7 +238,7 @@ scripts/check_env.sh   环境检查
 
 | 环境 | 用途 | 是否装 MVS SDK | 是否接相机 |
 |---|---|---|---|
-| 开发机（当前 WSL） | 写代码、Mock、单元测试、编译验证 | **可选**；装 Linux 版可用于编译 Hik 后端 | 不建议长期接；WSL 需 usbipd，带宽/延迟不代表实车 |
+| 开发机（当前 WSL） | 写代码、Mock、单元测试、编译验证、`winbridge` 联调 | **可选**；装 Linux 版可用于编译 Hik 后端 | **不建议 usbipd 直连**（U3V 打开失败）；用 `winbridge` 或离线录制 |
 | 上位机 NUC（原生 Ubuntu） | 真实取图、标定、动态测试、比赛 | **必须** | 直接插 USB3 口 |
 
 建议顺序：
@@ -245,11 +246,13 @@ scripts/check_env.sh   环境检查
 1. **开发机先把不依赖相机的部分做完**：`ctest`、Mock 主程序、检测/跟踪/决策调参；这时不需要 MVS SDK。
 2. **开发机最好装一次 Linux 版 MVS SDK 做编译验证**（不接相机也可以），确保海康后端能通过编译；装完重新 `cmake`，`compile_commands.json` 会带上 MVS 头文件。
 3. **真实取图、曝光/像素格式确认、相机标定、实车精度测试，全部在 NUC 原生 Ubuntu 上做**；WSL 的 USB 转发在 120~249 fps 下不适合作为精度依据。
+   本机实测：`usbipd-win` 5.3.0 能把相机转发进 WSL 并枚举，但 `MV_CC_OpenDevice` 在 U3V 引导命令处超时（`0x80000301`）；Windows 原生 MVS 正常 120 fps。WSL 联调请用 `winbridge`，详见 [WSL 相机桥接](<docs/WSL相机桥接.md>)。
 4. 两台机器使用**同一版本 MVS SDK** 和尽量一致的 OpenCV/GCC，避免“开发机能跑、NUC 编译不过”。
 
 ### 海康 MV-CS016-10UC + MVL-HF0628M-6MPE
 
 实车配置：步兵 `configs/infantry_hik.yaml`、哨兵 `configs/sentry_hik.yaml`（相机名 `hikrobot`）。
+WSL 联调配置：步兵 `configs/infantry_winbridge.yaml`、哨兵 `configs/sentry_winbridge.yaml`（相机名 `winbridge`，取图在 Windows 侧完成）。
 
 **相机/镜头参数**：
 
@@ -262,6 +265,7 @@ scripts/check_env.sh   环境检查
 
 > 版本建议：优先官网当前 **MVS Linux 5.x**；最低建议 **4.6.1+**；本项目代码已用 **MVS 4.1.2.2** 头/库编译通过。NUC 推荐 Ubuntu 22.04/24.04。
 > 完整步骤、WSL 转发和排错见 [MVS SDK 安装指南](<docs/MVS_SDK安装指南.md>)；没有 NUC 时可用 [VM 相机开发环境](<docs/VM相机开发环境.md>)。
+> **WSL 直连已实测失败**：usbipd 转发后 MVS 在 `MV_CC_OpenDevice` 报 `0x80000301`（U3V 命令通道超时），且 detach 后需物理重插相机才能恢复 Windows。WSL 联调请走 [WSL 相机桥接](<docs/WSL相机桥接.md>)。
 
 1. 从海康机器人官网下载 **完整 MVS Linux 安装包**（不是只装 SDK Runtime），默认路径 `/opt/MVS`。
 2. 先用 **MVS 客户端**确认相机能正常预览、曝光/像素格式可改；程序运行前请关闭 MVS 客户端（相机会被独占）。
@@ -275,7 +279,7 @@ export LD_LIBRARY_PATH=/opt/MVS/lib/64:$LD_LIBRARY_PATH
 ```
 
 4. 如果 SDK 不在 `/opt/MVS`，用 `-DMVS_SDK_ROOT=/你的路径`；CMake 会打印是否找到。
-5. WSL 需要把 USB3 相机通过 `usbipd-win` 转发进 WSL；NUC 原生 Ubuntu 直接插 USB3 口即可。确认用户在 `video`/`plugdev` 组，且 MVS 客户端没有占用相机。
+5. NUC 原生 Ubuntu 直接插 USB3 口即可。WSL 直连需 `usbipd-win`，但本机实测 U3V 相机在 `MV_CC_OpenDevice` 处失败；WSL 请改用 `winbridge` 桥接或先在 Windows 录制。确认用户在 `video`/`plugdev` 组，且 MVS 客户端没有占用相机。
 
 **相机端设置**（`configs/sentry_hik.yaml` 已包含）：
 
@@ -285,9 +289,10 @@ export LD_LIBRARY_PATH=/opt/MVS/lib/64:$LD_LIBRARY_PATH
 
 **WSL/实车注意**：
 
-- 当前开发机没有 MVS SDK，也没有相机；Hik 后端已用参考 SDK 头文件/库完成编译验证，但**未实机取图**。
+- **实机结论**：Windows 原生 MVS 已验证可取图（1440×1080 BayerRG8 @ 120 fps）；WSL 经 usbipd 直连会在 `MV_CC_OpenDevice` 报 `0x80000301`（U3V 24 字节 bulk OUT 超时），且 attach/detach 后需物理重插相机才能恢复 Windows。详见 [WSL 相机桥接](<docs/WSL相机桥接.md>)。
+- WSL 联调用 `configs/*_winbridge.yaml` + `tools/wsl_camera_bridge/win_camera_feed.py`；Windows 原生/最终实车用 `configs/*_hik.yaml`。
 - 用 `./scripts/check_env.sh` 看是否检测到 MVS SDK/海康 USB 设备。
-- 若 `MV_CC_OpenDevice` 失败，先关闭 MVS 客户端，检查相机是否被其他进程占用。
+- 若 `MV_CC_OpenDevice` 失败，先关闭 MVS 客户端，检查相机是否被其他进程占用；若刚做过 `usbipd attach/detach`，物理重插相机或换 USB3 口。
 
 ### 安全
 
@@ -343,13 +348,17 @@ ctest --test-dir build --output-on-failure
 # 用当前相机后端录数据（NUC 上配 sentry_hik.yaml；开发机可先用 Mock 验证）
 ./build/camera_record_test configs/sentry_hik.yaml data/capture_3m.avi 300 120
 
+# WSL 桥接录数据：先在 Windows 端启动 tools/wsl_camera_bridge/win_camera_feed.py，
+# 再在 WSL 运行（详见 docs/WSL相机桥接.md）
+./build/camera_record_test configs/infantry_winbridge.yaml data/winbridge_cap.avi 300 120
+
 # 生成浏览器可视化页面 + 直接可播放的标注 MP4
 ./build/visualize_video configs/infantry_hik.yaml data/test.avi 300 \
   --out visualization/test --video visualization/test/annotated.mp4
 # 打开 visualization/test/index.html 或 visualization/test/annotated.mp4
 ```
 
-当前机器没有 `/dev/video*`、`/dev/ttyUSB*`、`/dev/ttyACM*`，也没有安装 MVS SDK 或连接海康相机，所以真实 USB 相机、海康 MV-CS016-10UC、串口云台、达妙 IMU **只做了编译和接口验证，尚未实机联调**。海康后端已用参考 MVS SDK 的头文件/库编译通过；实机取图与标定是精度改进文档中的 P0 项。
+当前机器没有 `/dev/video*`、`/dev/ttyUSB*`、`/dev/ttyACM*`。海康 MV-CS016-10UC 已实机联调：Windows 原生 MVS 实测 120 fps；WSL 直连受 usbipd U3V 限制，已提供 `winbridge` 桥接并实测 120 fps 接收（见 [WSL 相机桥接](<docs/WSL相机桥接.md>)）。真实 UVC 相机、串口云台、达妙 IMU 仍只做了编译/接口验证；NUC 实车取图与标定仍待完成。
 
 ### 浏览器可视化识别过程
 
@@ -398,6 +407,7 @@ python3 -m http.server 8000
    ```bash
    ./build/camera_record_test configs/sentry_hik.yaml data/capture_3m.avi 300 120
    ```
+   WSL 联调时可用 `winbridge` 录制：先启动 Windows 端 `python tools\wsl_camera_bridge\win_camera_feed.py --frames 300`，再运行 `./build/camera_record_test configs/infantry_winbridge.yaml data/capture_3m.avi 300 120`。
    1440×1080、锁曝光/增益，尽量包含静止/移动/远近/不同光照/负样本；存在 `data/`（已 gitignore）。
 2. 把视频拷到开发机 `~/YC_vision/data/`。
 3. 先用 `detector_video_test` 看检测率、PnP 距离、重投影：

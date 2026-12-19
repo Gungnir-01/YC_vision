@@ -3,6 +3,7 @@ add_library(io STATIC
   mock_camera.cpp
   usb_camera.cpp
   hikrobot_camera.cpp
+  winbridge_camera.cpp
   serial.cpp
   gimbal.cpp
   imu.cpp
