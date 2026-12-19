@@ -40,12 +40,15 @@ std::uint64_t read_u64_le(const std::uint8_t * p)
 }
 
 // 只接受 8-bit Bayer；MV-CS016-10UC 在 BayerRG8 下为 1 byte/pixel。
+// 注意 OpenCV 的 2BGR 命名与 Hikrobot/MVS 的 Bayer 命名相反：
+//   OpenCV COLOR_BayerBG2BGR = RGGB，COLOR_BayerRG2BGR = BGGR。
+// 因此 MVS BayerRG8（RGGB）必须走 COLOR_BayerBG2BGR，否则蓝色灯条会变成红色。
 std::pair<std::uint32_t, int> bayer_format(const std::string & pixel_format)
 {
-  if (pixel_format == "BayerRG8") return {0x01080009u, cv::COLOR_BayerRG2BGR};
-  if (pixel_format == "BayerGR8") return {0x01080008u, cv::COLOR_BayerGR2BGR};
-  if (pixel_format == "BayerGB8") return {0x0108000Au, cv::COLOR_BayerGB2BGR};
-  if (pixel_format == "BayerBG8") return {0x0108000Bu, cv::COLOR_BayerBG2BGR};
+  if (pixel_format == "BayerRG8") return {0x01080009u, cv::COLOR_BayerBG2BGR};
+  if (pixel_format == "BayerGR8") return {0x01080008u, cv::COLOR_BayerGB2BGR};
+  if (pixel_format == "BayerGB8") return {0x0108000Au, cv::COLOR_BayerGR2BGR};
+  if (pixel_format == "BayerBG8") return {0x0108000Bu, cv::COLOR_BayerRG2BGR};
   throw std::runtime_error(
     "camera.winbridge.pixel_format 仅支持 BayerRG8/BayerGR8/BayerGB8/BayerBG8，收到: " +
     pixel_format);

@@ -270,3 +270,74 @@ flags 映射：
 4. **姿态采样**：当前使用 200 Hz 到达时间插值，USB 传输延迟未单独补偿；若高速旋转下
    精度不足，可提高下位机上报频率或直接上报 `INS.q` 四元数。
 5. **0x0004**：当前为 ROS 导航里程计融合使用，视觉自瞄暂不消费。
+
+---
+
+## 8. WSL + winbridge 实车云台追踪（2026-12-19 已实测）
+
+> 适用：笔记本 WSL 作为上位机，相机插在笔记本 USB 口，Windows 跑 MVS 取图，
+> 只验证哨兵实车 Yaw 追踪/方向，不验证开火、弹道和底盘。
+> 相机直连 WSL 的 usbipd 限制见 [WSL 相机桥接](WSL相机桥接.md)。
+
+**实测硬件**：
+
+| 项 | 实测值 |
+|---|---|
+| 相机 | MV-CS016-10UC，`2bdf:0001`，Windows busid `4-3`（保持 Shared，**不 attach 到 WSL**） |
+| 下位机 VCP | STM32 `0483:00ca`，Windows COM9，busid `5-1`（只 attach 这个串口） |
+| WSL 串口 | `/dev/serial/by-id/usb-YueLuEmbedded_Vision_Comm_port_305C35883034-if00` → `/dev/ttyACM0` |
+| 配置 | `configs/sentry_track_winbridge.yaml`：`gimbal.mock=false`、`imu.name=seasky`、`aimer.auto_fire=false` |
+
+**操作步骤**：
+
+1. 相机 USB3 与下位机 USB VCP 都插笔记本；**不要**把相机 attach 到 WSL。
+2. Windows 管理员 PowerShell（只绑定/转发下位机串口；USBPcap 警告时需 `--force`）：
+   ```powershell
+   usbipd list
+   usbipd bind --busid 5-1 --force
+   usbipd attach --wsl --busid 5-1
+   ```
+3. WSL 确认串口路径并写入配置（换线/换板后按实际路径改）：
+   ```bash
+   ls -l /dev/serial/by-id/ /dev/ttyACM*
+   ```
+4. Windows 侧（关闭 MVS 客户端；本车低照度蓝灯实测需要 30 ms 曝光、10 dB 增益）：
+   ```powershell
+   C:\Users\Jesse\AppData\Local\Programs\Python\Python312\python.exe `
+     tools\wsl_camera_bridge\win_camera_feed.py --fps 30 --exposure-us 30000 --gain 10
+   ```
+5. WSL 侧：
+   ```bash
+   ./build/sentry_main configs/sentry_track_winbridge.yaml
+   ```
+   先保持 SWA 上拨；确认日志出现 `Gimbal protocol=seasky ... opened`、
+   `Imu WDU lower IMU source`、`WinBridge first frame` 后，再按本文第 4/5 节
+   下拨 SWA/SWB 使能接管。
+
+**实测结果（19:53:04 启动）**：
+
+- 相机首帧 1440×1080，WSL 约 30~31 fps；下位机串口/IMU 正常，`gimbal mode -> 1`；
+- 19:53:07 `target acquired type=small, distance=0.55 m`；
+- 19:54:45~19:54:50 连续 `armors=1 / target=tracking`，Yaw 命令约 `-1.7~-3.5°`，`fire=false`；
+- 实车确认 **Yaw 跟随方向正确**；目标距离约 0.4~0.6 m 时偶有 `temp_lost`（目标过近/移出视野），
+  属正常现象；退出时日志 `gimbal mode -> 0`、`exit, frames=4259`。
+
+**本次联调发现并修复的问题**：
+
+1. **Bayer 顺序**：`BayerRG8`（RGGB）之前错误映射到 OpenCV `COLOR_BayerRG2BGR`，
+   会 R/B 互换，蓝色灯条显示成红色，`enemy_color: blue` 永远配不上。已在
+   `io/hikrobot_camera.cpp` 和 `io/winbridge_camera.cpp` 改为 `COLOR_BayerBG2BGR`
+   （OpenCV 2BGR 命名与 Hikrobot/MVS 相反）。修复后蓝灯正确显示为蓝色。
+2. **低照度曝光**：本车测试环境 2 ms/0 dB 画面近乎全黑；30 ms/10 dB 才稳定。
+   相机帧率约 30 fps（受 30 ms 曝光限制）。
+3. **检测阈值**：纯蓝灯在灰度图中仅约 20~29（蓝通道灰度权重低），默认
+   `threshold: 150` 完全检不出；本测试配置设为 `threshold: 20`，离线回放 30 帧检出率 100%。
+   **换场地/灯光/曝光后必须重新标定阈值；该 20 不是通用值。**
+4. 相机直连 WSL 的问题不变：usbipd detach 后相机需物理重插；本配置始终让相机留在 Windows。
+
+**停止/恢复**：
+
+- 结束测试：先 `Ctrl-C` 停 `sentry_main`，再停 Windows 取图脚本；相机留在 Windows 可正常使用。
+- 下位机串口仍 attach 在 WSL 时 Windows 不能用 COM9；如需还给 Windows，管理员 PowerShell：
+  `usbipd detach --busid 5-1`（或拔插下位机 USB）。
+- 下次再测：串口保持 attached 时可直接重复步骤 4/5；若已拔插，需重新执行管理员 attach。

@@ -1,0 +1,129 @@
+# ============================================================
+# 哨兵实车“只测云台追踪”配置：真实 WDU 下位机 + Windows 相机桥接
+# 相机：海康机器人 MV-CS016-10UC（Sony IMX273, 1440x1080, BayerRG8）
+# 镜头：MVL-HF0628M-6MPE（6 mm 定焦，手动光圈/对焦，赛前锁死）
+#
+# 用途：上车只验证相机取图、下位机 0x0002 状态/IMU、Yaw 追踪与转向方向；
+#       不验证开火/弹道/底盘，aimer.auto_fire 默认 false。
+#
+# 相机链路：
+#   WSL2 下 usbipd 转发 USB3 Vision 相机时，U3V 命令通道超时（0x80000301），
+#   所以相机保持在 Windows 上，由 MVS 取图后经 TCP 送入 WSL（winbridge）。
+#   原理与实测见 docs/WSL相机桥接.md。
+#
+# 下位机链路：
+#   下位机 USB VCP 需要转发进 WSL；只把“下位机 USB 串口”attach 到 WSL，
+#   **不要把 MV-CS016 相机 attach 到 WSL**（相机会一直留给 Windows 取图）。
+#   参考 docs/WDU哨兵上下位机联调.md。
+#
+# 上车步骤（安全第一，SWA 上拨=急停/卸力）：
+#   0. 开始接线时 SWA 保持上拨；确认云台周围无人/无障碍。
+#   1. 相机 USB3 与下位机 USB VCP 都插到笔记本；相机保持在 Windows（不要 attach）。
+#   2. Windows 管理员 PowerShell：只把下位机 USB VCP 的 BUSID attach 到 WSL。
+#   3. WSL：ls -l /dev/serial/by-id/ /dev/ttyACM*；本机实测下位机路径为
+#      /dev/serial/by-id/usb-YueLuEmbedded_Vision_Comm_port_305C35883034-if00
+#      （对应 /dev/ttyACM0，已填入下方 gimbal.port；换线/换板后按实际路径修改）。
+#   4. Windows（MVS 空闲时）：python tools\wsl_camera_bridge\win_camera_feed.py ^
+#        --fps 30 --exposure-us 30000 --gain 10
+#      （本车当前低照度蓝灯：2 ms/0 dB 画面近乎全黑，30 ms/10 dB 才稳定；见下方 threshold 说明）
+#   5. WSL：./build/sentry_main configs/sentry_track_winbridge.yaml
+#   6. 按 WDU 文档：先下拨 SWA 使能整车，再把 SWB 下拨到上位机接管；
+#      看到日志 [main] gimbal mode -> 1 后，把目标放入视野验证 Yaw 追踪。
+#      Ctrl-C 退出；有异常立即上拨 SWA/断电。
+#
+# 注意：transform 中的内参/外参仍是占位值；只验证“能否朝目标方向转/方向是否正确”
+#       可以参考，不能据此下距离/精度结论；正式精度测试回 NUC 重新标定。
+# ============================================================
+enemy_color: blue
+
+camera:
+  name: winbridge              # Windows MVS 取图 -> TCP -> WSL；见 docs/WSL相机桥接.md
+  winbridge:
+    port: 5720                 # 与 tools/wsl_camera_bridge/win_camera_feed.py --port 一致
+    width: 1440
+    height: 1080
+    pixel_format: BayerRG8     # 仅支持 8-bit Bayer；必须与 Windows 端 PixelFormat 一致
+    timeout_ms: 1000           # 单帧接收超时；无帧时采集线程会重试
+  # 取图参数（曝光/增益/帧率）由 Windows 端脚本设置，默认与 hik 配置一致：
+  #   win_camera_feed.py --fps 120 --exposure-us 2000 --gain 0
+
+# 6 mm 镜头 + 3.45 um 像元的初始内参估计，仅用于跑通；必须重标。
+# 实车还要填相机->云台旋转/平移（下面是占位值，不能直接用于比赛）。
+transform:
+  camera_matrix: [1739.1304347826087, 0, 720.0, 0, 1739.1304347826087, 540.0, 0, 0, 1]
+  distort_coeffs: [0, 0, 0, 0, 0]
+  # 相机系(x右,y下,z前) -> 云台系(x前,y左,z上) 的“理想轴线”占位：
+  # 实车必须用标定板/工装测出真实安装旋转和平移，不能直接用这组。
+  R_camera2gimbal: [0, 0, 1, -1, 0, 0, 0, -1, 0]
+  t_camera2gimbal: [0, 0, 0]
+  # C 板 IMU 与云台正向安装，q_C 会在 Gimbal 内按 README 转成云台 ROS 系；
+  # 若改用达妙 IMU，需要重新标定这个安装矩阵。
+  R_gimbal2imubody: [1, 0, 0, 0, 1, 0, 0, 0, 1]
+
+detector:
+  # 本次实车低照度测试专用：30 ms/10 dB 下蓝灯在灰度图里约 20~29（纯蓝灯灰度权重低），
+  # 默认 150 会完全检不出；设 20 后离线回放检出率 100%。换场地/曝光或改灯条后必须重调！
+  threshold: 20
+  max_angle_error: 45
+  min_lightbar_ratio: 1.5
+  max_lightbar_ratio: 20.0
+  min_lightbar_length: 8
+  min_lightbar_area: 0        # px^2，0=不启用；反光/装订环误检时可试 30~80
+  min_armor_ratio: 1.0
+  max_armor_ratio: 5.0
+  max_side_ratio: 1.5
+  max_rectangular_error: 25
+  big_armor_ratio: 3.0
+
+solver:
+  lightbar_length: 0.056
+  small_armor_width: 0.135
+  big_armor_width: 0.230
+  refine_pnp: true
+  max_reprojection_error_px: 20.0
+
+tracker:
+  battle_mode: 3v3
+  min_detect_count: 3
+  max_temp_lost_count: 15
+  association_radius: 1.0
+  accel_noise: 5.0
+  measurement_noise: 0.05
+  max_speed: 20.0
+
+aimer:
+  yaw_offset: 0.0
+  pitch_offset: 0.0
+  aim_delay: 0.02
+  auto_fire: false           # 只测云台追踪，不出弹；下位机当前也未接发射机构
+  first_tolerance: 3.0
+  second_tolerance: 2.0
+  judge_distance: 2.0
+  air_resistance_k: 0.016    # 1/s，线性阻力；Climber/RMCV 经验初值，必须实测标定；0=真空
+  air_temperature_c: 20.0          # degC，当前赛场温度（启动时读取）
+  air_pressure_kpa: 101.325        # kPa，当前赛场气压
+  air_reference_temperature_c: 20.0     # k_ref 标定时的参考温度
+  air_reference_pressure_kpa: 101.325   # k_ref 标定时的参考气压
+
+gimbal:
+  mock: false                  # 实车：接真实 WDU 下位机（先确认串口已 attach 进 WSL）
+  protocol: seasky             # WDU-Y-Crane-Sentry 下位机；步兵/同济电控用 sp
+  port: /dev/serial/by-id/usb-YueLuEmbedded_Vision_Comm_port_305C35883034-if00
+                               # 下位机 USB VCP（/dev/ttyACM0）；用 by-id 防止 ttyACM 编号漂移
+  baud: 921600                 # VCP 下波特率不生效
+  angle_mode: relative         # WDU 下位机按相对增量消费 0x0001 yaw，必须 relative
+  link_timeout_ms: 500         # 超过该时间没有合法 0x0002 状态帧则回落 IDLE
+  mock_bullet_speed: 25.0      # mock=false 时不使用
+
+imu:
+  name: seasky                 # 下位机 0x0002 姿态；dm=达妙 IMU；mock=模拟
+  # 以下串口配置仅 imu.name=dm 时使用；必须与下位机 gimbal.port 不同
+  port: /dev/ttyACM1
+  baud: 921600
+  mock_yaw_speed: 0.0
+
+debug:
+  show: false
+  log_level: info
+  max_frames: 0
+  log_interval: 1.0

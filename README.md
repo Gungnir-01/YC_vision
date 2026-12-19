@@ -208,7 +208,7 @@ scripts/check_env.sh   环境检查
 
 ## 4. 配置说明
 
-`configs/infantry.yaml`、`configs/sentry.yaml`（Mock）与 `configs/infantry_hik.yaml`、`configs/sentry_hik.yaml`（海康 CS016 实车）、`configs/infantry_winbridge.yaml`、`configs/sentry_winbridge.yaml`（WSL 桥接）结构一致：
+`configs/infantry.yaml`、`configs/sentry.yaml`（Mock）与 `configs/infantry_hik.yaml`、`configs/sentry_hik.yaml`（海康 CS016 实车）、`configs/infantry_winbridge.yaml`、`configs/sentry_winbridge.yaml`（WSL 桥接）、`configs/sentry_track_winbridge.yaml`（WSL 实车云台追踪）结构一致：
 
 | 分组 | 关键项 |
 |---|---|
@@ -291,6 +291,7 @@ export LD_LIBRARY_PATH=/opt/MVS/lib/64:$LD_LIBRARY_PATH
 
 - **实机结论**：Windows 原生 MVS 已验证可取图（1440×1080 BayerRG8 @ 120 fps）；WSL 经 usbipd 直连会在 `MV_CC_OpenDevice` 报 `0x80000301`（U3V 24 字节 bulk OUT 超时），且 attach/detach 后需物理重插相机才能恢复 Windows。详见 [WSL 相机桥接](<docs/WSL相机桥接.md>)。
 - WSL 联调用 `configs/*_winbridge.yaml` + `tools/wsl_camera_bridge/win_camera_feed.py`；Windows 原生/最终实车用 `configs/*_hik.yaml`。
+- **实车只测云台追踪**：`./build/sentry_main configs/sentry_track_winbridge.yaml`（真实 WDU 下位机、`auto_fire=false`；需先只把下位机串口 attach 到 WSL，并启动 Windows 取图；步骤与实测见 [WDU 联调第 8 节](<docs/WDU哨兵上下位机联调.md>)）。
 - 用 `./scripts/check_env.sh` 看是否检测到 MVS SDK/海康 USB 设备。
 - 若 `MV_CC_OpenDevice` 失败，先关闭 MVS 客户端，检查相机是否被其他进程占用；若刚做过 `usbipd attach/detach`，物理重插相机或换 USB3 口。
 

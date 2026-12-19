@@ -118,15 +118,20 @@ void set_int(void * handle, const char * key, std::int64_t value, bool required 
 
 int bayer_to_bgr_code(MvGvspPixelType pixel_type)
 {
+  // 注意 OpenCV 的 2BGR 命名与 Hikrobot/MVS 的 Bayer 命名是“反”的：
+  //   OpenCV COLOR_BayerBG2BGR 对应 RGGB，COLOR_BayerRG2BGR 对应 BGGR
+  //   （见 opencv2/imgproc.hpp 中的注释）。
+  // MV-CS016-10UC 返回 PixelType_Gvsp_BayerRG8（RGGB），应使用
+  // COLOR_BayerBG2BGR；否则 R/B 通道会互换，蓝色灯条会显示成红色。
   switch (pixel_type) {
-    case PixelType_Gvsp_BayerRG8:
-      return cv::COLOR_BayerRG2BGR;
-    case PixelType_Gvsp_BayerGR8:
-      return cv::COLOR_BayerGR2BGR;
-    case PixelType_Gvsp_BayerGB8:
-      return cv::COLOR_BayerGB2BGR;
-    case PixelType_Gvsp_BayerBG8:
+    case PixelType_Gvsp_BayerRG8:  // RGGB
       return cv::COLOR_BayerBG2BGR;
+    case PixelType_Gvsp_BayerGR8:  // GRBG
+      return cv::COLOR_BayerGB2BGR;
+    case PixelType_Gvsp_BayerGB8:  // GBRG
+      return cv::COLOR_BayerGR2BGR;
+    case PixelType_Gvsp_BayerBG8:  // BGGR
+      return cv::COLOR_BayerRG2BGR;
     default:
       return -1;
   }
