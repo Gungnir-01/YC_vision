@@ -114,6 +114,11 @@ add_executable(camera_record_test tests/camera_record_test.cpp)
 target_link_libraries(camera_record_test PRIVATE io tools ${OpenCV_LIBS} Threads::Threads)
 yc_enable_warnings(camera_record_test)
 
+# 标定采图：保存无损 PNG（交互按 s，或 --interval 定时抓拍）
+add_executable(camera_snapshot_test tests/camera_snapshot_test.cpp)
+target_link_libraries(camera_snapshot_test PRIVATE io tools ${OpenCV_LIBS} Threads::Threads)
+yc_enable_warnings(camera_snapshot_test)
+
 add_executable(visualize_video tests/visualize_video.cpp)
 target_link_libraries(visualize_video PRIVATE auto_aim io tools ${OpenCV_LIBS} Threads::Threads)
 yc_enable_warnings(visualize_video)

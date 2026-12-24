@@ -6,6 +6,7 @@ RoboMaster 第一年视觉系统（步兵 + 哨兵共用一套代码）。
 
 > 文档索引：
 > - [WDU 哨兵上下位机联调](<docs/WDU哨兵上下位机联调.md>)：Seasky 帧格式、模式/角度映射、SWB 控制权、安全边界与上电步骤
+> - [相机内参标定](<docs/相机内参标定.md>)：ChArUco 打印板、采图、标定、验收与写入 config 的完整流程
 > - [传统视觉打磨 SOP](<docs/传统视觉打磨SOP.md>)：每天具体做什么、怎么判断变好了
 > - [无相机阶段行动清单](<docs/无相机阶段行动清单.md>)：相机接不上时，怎样继续提升赛场竞争力
 > - [代码阅读指南](<docs/代码阅读指南.md>)：按顺序理解检测/解算/跟踪/瞄准
@@ -123,9 +124,10 @@ tools/                 工具层
   crc.*                CRC16（同济 SP）/ CRC8 + CRC16-Modbus（WDU Seasky）
   thread_safe_queue.hpp
   img_tools.* / exiter.* / version.*
+tools/calibration/     相机内参标定：make_charuco_board.py / calibrate_camera.py
 configs/               infantry.yaml / infantry_hik.yaml / sentry.yaml / sentry_hik.yaml
-docs/                  打磨 SOP / 无相机行动 / 代码阅读 / 精度提升 / MVS SDK / VM 相机环境 / WDU 联调
-tests/                 unit_test / pipeline_test / wdu_sentry_link_test / detector_video_test / auto_aim_offline_test / camera_record_test / visualize_video
+docs/                  相机内参标定 / 打磨 SOP / 无相机行动 / 代码阅读 / 精度提升 / MVS SDK / VM 相机环境 / WDU 联调
+tests/                 unit_test / pipeline_test / wdu_sentry_link_test / detector_video_test / auto_aim_offline_test / camera_record_test / camera_snapshot_test / visualize_video
 docs/                  精度提升与待改进文档
 scripts/check_env.sh   环境检查
 .vscode/               VS Code C/C++ IntelliSense 配置
@@ -230,7 +232,7 @@ scripts/check_env.sh   环境检查
 2. **海康工业相机**：步兵用 `configs/infantry_hik.yaml`，哨兵用 `configs/sentry_hik.yaml`；WSL 联调用 `configs/infantry_winbridge.yaml` / `configs/sentry_winbridge.yaml`（Windows 侧取图，见 [WSL 相机桥接](<docs/WSL相机桥接.md>)）。详见下面「海康 MV-CS016-10UC」一节。
 3. **串口**：`gimbal.mock: false`，填 `gimbal.port` 和 `baud`；确认当前用户在 `dialout`/`video` 组。步兵用 `protocol: sp` / `angle_mode: relative`；WDU 哨兵用 `protocol: seasky` / `angle_mode: relative`，端口通常为下位机 USB VCP `/dev/ttyACM*`，建议用 `/dev/serial/by-id` 或 udev 固定。上电顺序、SWB 接管和已知限制见 [WDU 联调文档](<docs/WDU哨兵上下位机联调.md>)。
 4. **哨兵 IMU**：默认 `imu.name: seasky`，直接使用下位机 `0x0002` 的 C 板 EKF 姿态（200 Hz，到达时间插值），不需要额外 IMU 串口；C 板与云台正向安装时 `R_gimbal2imubody` 为单位阵。若要改用达妙 IMU：设 `imu.name: dm`，填 `imu.port`/`baud` 与 `R_gimbal2imubody`，并确保 `imu.port` 不与下位机 `gimbal.port` 冲突。
-5. **标定**：`transform.*` 中的数值是占位值，必须用自家相机重新标定内参/畸变，并手工量准 `R_camera2gimbal`、`t_camera2gimbal`。否则 PnP 距离和角度一定不准。
+5. **标定**：`transform.*` 中的数值是占位值，必须用自家相机重新标定内参/畸变，并手工量准 `R_camera2gimbal`、`t_camera2gimbal`。否则 PnP 距离和角度一定不准。内参/畸变流程见 [相机内参标定](<docs/相机内参标定.md>)（含可打印标定板、`camera_snapshot_test` 采图和 `calibrate_camera.py`）。
 6. **迈德威视**：当前工厂会给出明确错误；需要装 SDK 后按同样接口实现。
 
 ### 开发机 vs 上位机：MVS SDK 装哪里？
@@ -379,6 +381,9 @@ ctest --test-dir build --output-on-failure
 
 # 用当前相机后端录数据（NUC 上配 sentry_hik.yaml；开发机可先用 Mock 验证）
 ./build/camera_record_test configs/sentry_hik.yaml data/capture_3m.avi 300 120
+
+# 标定采图：保存无损 PNG（交互 s=保存 / u=撤销 / q=退出；详见 docs/相机内参标定.md）
+./build/camera_snapshot_test configs/sentry_hik.yaml data/calibration/images board
 
 # WSL 桥接录数据：先在 Windows 端启动 tools/wsl_camera_bridge/win_camera_feed.py，
 # 再在 WSL 运行（详见 docs/WSL相机桥接.md）
