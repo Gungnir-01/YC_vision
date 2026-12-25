@@ -122,7 +122,7 @@ int main(int argc, char ** argv)
         info.latency_ms = -1.0; // 离线回放没有真实相机延迟
         info.distance_m = targets.empty() ? 0.0 : targets.front().distance();
         aim_view::draw(
-          img, armors, tracker.tracked_armor(), targets, command, info);
+          img, armors, tracker.tracked_armor(), targets, command, info, tracker.tracks());
         if (!aim_view::show(img, "YC_vision Offline [q/ESC]")) break;
       }
     }

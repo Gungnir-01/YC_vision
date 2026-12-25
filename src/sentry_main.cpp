@@ -8,6 +8,7 @@
 #include <iostream>
 #include <list>
 #include <string>
+#include <vector>
 
 #include "io/camera.hpp"
 #include "io/command.hpp"
@@ -116,8 +117,11 @@ int main(int argc, char ** argv)
       info.fps = view_fps;
       info.latency_ms = latency_ms;
       info.distance_m = targets.empty() ? 0.0 : targets.front().distance();
+      const std::vector<auto_aim::TrackInfo> track_infos =
+        auto_aim ? tracker.tracks() : std::vector<auto_aim::TrackInfo>{};
       aim_view::draw(
-        frame_img, armors, auto_aim ? tracker.tracked_armor() : nullptr, targets, command, info);
+        frame_img, armors, auto_aim ? tracker.tracked_armor() : nullptr, targets, command, info,
+        track_infos);
       return aim_view::show(frame_img, window_name);
     };
 
@@ -199,10 +203,11 @@ int main(int argc, char ** argv)
         const double avg_latency = latency_count > 0 ? latency_sum_ms / latency_count : 0.0;
         const double target_distance = targets.empty() ? 0.0 : targets.front().distance();
         tools::logger()->info(
-          "[main] fps={:.1f} frames={} armors={} reproj={:.2f}px target={} dist={:.2f}m "
-          "cmd=({:.2f},{:.2f})deg fire={} latency={:.1f}ms",
-          fps, frame_count, armors.size(), avg_reproj, tracker.state(), target_distance,
-          tools::rad2deg(command.yaw), tools::rad2deg(command.pitch), command.fire, avg_latency);
+          "[main] fps={:.1f} frames={} armors={} tracks={} selected={} reproj={:.2f}px "
+          "target={} dist={:.2f}m cmd=({:.2f},{:.2f})deg fire={} latency={:.1f}ms",
+          fps, frame_count, armors.size(), tracker.track_count(), tracker.selected_track_id(),
+          avg_reproj, tracker.state(), target_distance, tools::rad2deg(command.yaw),
+          tools::rad2deg(command.pitch), command.fire, avg_latency);
 
         log_start = now;
         fps_frames = 0;

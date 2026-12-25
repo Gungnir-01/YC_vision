@@ -101,7 +101,7 @@ tasks/auto_aim/        功能层： 识别器/分类器/估计器/决策器/坐�
   solver.*             solvePnP + 重投影误差 + 相机/云台/世界坐标
   transform.*          坐标变换（步兵云台角 / 哨兵 IMU 四元数）
   target.*             世界系 6 维匀速 EKF
-  tracker.*            单目标关联 + lost/tracking/temp_lost 状态机
+  tracker.*            1v1 单目标状态机 + 3v3 多目标轨迹/优先级选目标
   aimer.*              决策器：提前量、线性阻力弹道、开火判定
 io/                    硬件抽象层
   camera.*             采集线程 + 丢旧留新队列
@@ -218,11 +218,13 @@ scripts/check_env.sh   环境检查
 | `transform` | 相机内参、畸变、`R_camera2gimbal`、`t_camera2gimbal`、`R_gimbal2imubody` |
 | `detector` | 二值化阈值、灯条/装甲板几何阈值、大小板比例阈值 |
 | `solver` | 灯条长度、大小板宽度、`refine_pnp`、`max_reprojection_error_px` |
-| `tracker` | 敌方颜色、`min_detect_count`、`max_temp_lost_count`、关联半径、EKF 噪声、`battle_mode` |
+| `tracker` | 敌方颜色、`min_detect_count`、`max_temp_lost_count`、关联半径、`association_max_margin`、EKF 噪声、`battle_mode`（1v1/3v3）；3v3 可用 `target_priority.{infantry,sentry,heavy}` 配置 `ArmorName` 到兵种优先级的映射 |
 | `aimer` | yaw/pitch 偏移、`aim_delay`、`auto_fire`、容差、`air_resistance_k`、`air_temperature_c`、`air_pressure_kpa`、参考温压 |
 | `gimbal` | `mock`、`protocol: sp|seasky`、串口、波特率、`angle_mode`、`link_timeout_ms`、Mock 弹速 |
 | `imu` | `name: seasky|dm|mock`（哨兵默认 seasky）、达妙串口、波特率、Mock 旋转速度 |
 | `debug` | `show`、`log_level`、`max_frames`、`log_interval` |
+
+> **3v3 多目标**：`tracker.battle_mode: 3v3`（哨兵配置）启用多轨迹跟踪与优先级选目标：步兵 > 哨兵 > 重装；优先级用 `tracker.target_priority.{infantry,sentry,heavy}` 配置 `ArmorName` 映射（当前代码默认 `infantry=[two,three,four,five]`、`sentry=[sentry]`、`heavy=[one]`，待赛项确认后按实际号数/图标调整）。同优先级保持当前锁定（滞回），仅当前目标丢失或更高优先级目标确认后切换；`1v1`（步兵）仍走原单目标逻辑。调试窗口在 3v3 下用蓝框显示其余被跟踪目标（`TRACK #id`），绿框仍为选中目标，HUD 显示 `tracks` 与选中目标编号/兵种；日志新增 `tracks`/`selected`。
 
 ### 接真实硬件
 
@@ -466,17 +468,16 @@ python3 -m http.server 8000
 
 ## 8. 当前限制与下一步
 
-**阶段一已实现**：传统二值化检测、颜色分类、IPPE+LM PnP、重投影过滤、世界系 6 维 CV-EKF、单目标跟踪、线性空气阻力弹道、开火判定、步兵/哨兵双入口、Mock/USB/海康工业相机/串口/DM IMU 接口、WDU 哨兵 Seasky 下位机接口（含下位机 IMU 姿态源）。
+**阶段一已实现**：传统二值化检测、颜色分类、IPPE+LM PnP、重投影过滤、世界系 6 维 CV-EKF、1v1 单目标跟踪、**3v3 多目标并行跟踪与优先级选目标**、线性空气阻力弹道、开火判定、步兵/哨兵双入口、Mock/USB/海康工业相机/串口/DM IMU 接口、WDU 哨兵 Seasky 下位机接口（含下位机 IMU 姿态源）。
 
 **明确未实现 / 需后续补**：
 
 - WDU 下位机当前只执行 `0x0001` 的 Yaw 增量；Pitch、开火字段已由上位机发送但下位机尚未接线（详见 [WDU 联调文档](<docs/WDU哨兵上下位机联调.md>)）；
 
-- 数字/兵种分类、YOLOv5/v8n + OpenVINO；
-- 整车旋转/装甲切换模型（当前跟踪装甲板中心，装甲切换会跳变）；
+- 数字/兵种分类与 YOLO 分类器接入（当前多目标优先级映射已可配置，但 `Armor::name` 仍为 `not_armor`，待分类器输出兵种/号数）；
+- 整车旋转/装甲切换模型（当前多目标按装甲板中心跟踪，换板/同车多板仍可能形成多条轨迹）；
 - 线性阻力弹道已实现，但 `air_resistance_k`/弹速/枪管偏移仍待实测标定；二次阻力、风、自旋未实现；
 - 海康 MV-CS016-10UC 直连比赛上位机；相机→云台外参、弹道与枪管偏移等仍待实车标定；迈德威视 SDK 实机后端未实现；
-- 3v3 真正的多目标并行跟踪（当前是单目标 + 多候选筛选）；
 - 实车标定、动态测试、场地调参。
 
 优先级、量化指标和验证方法见 **[docs/待改进与精度提升.md](docs/待改进与精度提升.md)**。

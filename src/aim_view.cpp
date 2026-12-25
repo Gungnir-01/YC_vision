@@ -19,8 +19,20 @@ const cv::Scalar kCandidateColor(0, 200, 255); // BGR：细黄框
 const cv::Scalar kLockedColor(0, 255, 0);      // 锁定：绿色
 const cv::Scalar kTempLostColor(0, 165, 255);  // 短暂丢失：橙色
 const cv::Scalar kLostColor(120, 140, 255);    // 丢失：淡红
+const cv::Scalar kOtherTrackColor(255, 170, 0); // 3v3 其余跟踪目标：蓝色
 const cv::Scalar kHudText(240, 240, 240);
 const cv::Scalar kPanelColor(15, 15, 15);
+
+std::string track_class_label(const auto_aim::TrackInfo & track)
+{
+  if (track.priority_group == "infantry") return "INFANTRY";
+  if (track.priority_group == "sentry") return "SENTRY";
+  if (track.priority_group == "heavy") return "HEAVY";
+  if (!track.name.empty() && track.name != "not_armor" && track.name != "unknown") {
+    return track.name;
+  }
+  return "UNKNOWN";
+}
 
 cv::Scalar state_color(const std::string & state)
 {
@@ -74,7 +86,8 @@ cv::Rect armor_box(const auto_aim::Armor & armor, int margin)
 }
 
 void draw_hud(
-  cv::Mat & img, const Info & info, const io::Command & command, const std::string & state)
+  cv::Mat & img, const Info & info, const io::Command & command, const std::string & state,
+  int tracks_count, const std::string & selected_tag)
 {
   const int pad = 16;
   const int line_h = 34;
@@ -87,16 +100,21 @@ void draw_hud(
 
   const std::string latency =
     info.latency_ms >= 0.0 ? tools::format("{:.1f} ms", info.latency_ms) : "--";
-  const std::string line1 = tools::format(
+  std::string line1 = tools::format(
     "{}  |  mode: {}  |  FPS: {:.1f}  |  latency: {}  |  armors: {}", info.robot,
     info.gimbal_mode, info.fps, latency, info.armors);
+  if (tracks_count > 1) line1 += tools::format("  |  tracks: {}", tracks_count);
 
   const bool auto_aim = info.gimbal_mode == "AUTO_AIM";
+  const std::string target_text =
+    (tracks_count > 1 && !selected_tag.empty())
+      ? tools::format("{}  [{}]", state, selected_tag)
+      : state;
   const std::string line2 =
     auto_aim
       ? tools::format(
           "TARGET: {}  |  dist: {:.2f} m  |  yaw: {:.1f} deg  pitch: {:.1f} deg  |  fire: {}",
-          state, info.distance_m, tools::rad2deg(command.yaw),
+          target_text, info.distance_m, tools::rad2deg(command.yaw),
           tools::rad2deg(command.pitch), command.fire ? "ON" : "OFF")
       : "TARGET: --  |  waiting for gimbal AUTO_AIM (enable SWA + SWB)";
 
@@ -118,9 +136,24 @@ void draw_hud(
 void draw(
   cv::Mat & img, const std::list<auto_aim::Armor> & armors,
   const auto_aim::Armor * locked_armor, const std::list<auto_aim::Target> & targets,
-  const io::Command & command, const Info & info)
+  const io::Command & command, const Info & info,
+  const std::vector<auto_aim::TrackInfo> & tracks)
 {
   if (img.empty()) return;
+
+  // 统计活动轨迹（tentative 不画，候选黄框已经能提示新目标）。
+  std::vector<const auto_aim::TrackInfo *> active_tracks;
+  const auto_aim::TrackInfo * selected_track = nullptr;
+  for (const auto & track : tracks) {
+    if (track.state == "tentative") continue;
+    active_tracks.push_back(&track);
+    if (track.selected) selected_track = &track;
+  }
+  const bool multi = active_tracks.size() > 1;
+  const std::string selected_tag =
+    multi && selected_track != nullptr
+      ? tools::format("#{} {}", selected_track->id, track_class_label(*selected_track))
+      : std::string();
 
   // 1) 先画候选装甲板（细黄框）；避免把锁定目标重复画一遍。
   for (const auto & armor : armors) {
@@ -132,7 +165,25 @@ void draw(
     cv::circle(img, armor.center, 3, kCandidateColor, cv::FILLED);
   }
 
-  // 2) 锁定目标：粗框 + 标签；temp_lost 时保留最后位置并用橙色区分。
+  // 2) 3v3 其他被跟踪目标：蓝框 + TRACK #id/兵种/距离，方便和选中目标区分。
+  for (const auto * track : active_tracks) {
+    if (track->selected || track->armor.points.empty()) continue;
+    const bool temp_lost = track->state == "temp_lost";
+    const cv::Scalar color = temp_lost ? kTempLostColor : kOtherTrackColor;
+    const cv::Rect box = armor_box(track->armor, 10);
+    tools::draw_points(img, track->armor.points, color, 2);
+    cv::rectangle(img, box, color, 2);
+    const std::string label =
+      temp_lost ? tools::format("TRACK #{} {} TEMP LOST", track->id, track_class_label(*track))
+                : tools::format(
+                    "TRACK #{} {}  {:.2f} m", track->id, track_class_label(*track),
+                    track->distance());
+    cv::Point anchor(box.x, box.y - 38);
+    if (anchor.y < 100) anchor.y = box.y + box.height + 8;
+    draw_tag(img, label, anchor, color, kPanelColor, 0.60, 1);
+  }
+
+  // 3) 锁定目标：粗框 + 标签；temp_lost 时保留最后位置并用橙色区分。
   if (locked_armor != nullptr && !targets.empty()) {
     const auto_aim::Target & target = targets.front();
     const bool temp_lost = info.tracker_state == "temp_lost" || !target.updated();
@@ -145,17 +196,32 @@ void draw(
     cv::rectangle(img, box, color, 3);
 
     const std::string type = target.type() == auto_aim::ArmorType::big ? "BIG" : "SMALL";
+    std::string head = temp_lost ? "TEMP LOST" : "LOCKED";
+    if (multi && selected_track != nullptr) {
+      head += tools::format(" #{} {}", selected_track->id, track_class_label(*selected_track));
+    }
     const std::string label = temp_lost
-                                ? tools::format("TEMP LOST  {:.2f} m", target.distance())
-                                : tools::format("LOCKED {}  {:.2f} m", type, target.distance());
+                                ? tools::format("{}  {:.2f} m", head, target.distance())
+                                : tools::format("{} {}  {:.2f} m", head, type, target.distance());
     // 标签默认在框上方；太靠上时放到框下方，避免被 HUD 遮住。
     cv::Point anchor(box.x, box.y - 44);
     if (anchor.y < 92) anchor.y = box.y + box.height + 10;
     draw_tag(img, label, anchor, color, kPanelColor, 0.72, 2);
   }
 
-  // 3) 顶部 HUD；放在最后，保证压在任何框/标签之上。
-  draw_hud(img, info, command, info.tracker_state);
+  // 4) 顶部 HUD；放在最后，保证压在任何框/标签之上。
+  draw_hud(
+    img, info, command, info.tracker_state, static_cast<int>(active_tracks.size()),
+    selected_tag);
+}
+
+void draw(
+  cv::Mat & img, const std::list<auto_aim::Armor> & armors,
+  const auto_aim::Armor * locked_armor, const std::list<auto_aim::Target> & targets,
+  const io::Command & command, const Info & info)
+{
+  static const std::vector<auto_aim::TrackInfo> no_tracks;
+  draw(img, armors, locked_armor, targets, command, info, no_tracks);
 }
 
 bool show(cv::Mat & img, const std::string & window_name)

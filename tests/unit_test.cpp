@@ -1,11 +1,18 @@
-// tests/unit_test.cpp — 数学/YAML/CRC/EKF/弹道/坐标变换单元测试
+// tests/unit_test.cpp — 数学/YAML/CRC/EKF/弹道/坐标变换/多目标跟踪单元测试
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <list>
 #include <string>
 #include <vector>
 
+#include "tasks/auto_aim/armor.hpp"
+#include "tasks/auto_aim/target.hpp"
+#include "tasks/auto_aim/tracker.hpp"
 #include "tasks/auto_aim/transform.hpp"
 #include "tools/atmosphere.hpp"
 #include "tools/crc.hpp"
@@ -124,10 +131,13 @@ void test_configs()
 
   const auto infantry = tools::load(base + "/configs/infantry.yaml");
   CHECK(infantry["gimbal"]["protocol"].as<std::string>() == "sp");
+  CHECK(infantry["tracker"]["battle_mode"].as<std::string>() == "1v1");
 
   for (const auto & name : {std::string("sentry.yaml"), std::string("sentry_hik.yaml")}) {
     const auto sentry = tools::load(base + "/configs/" + name);
     CHECK(sentry["gimbal"]["protocol"].as<std::string>() == "seasky");
+    // 哨兵只参加 3v3，配置必须开启多目标模式。
+    CHECK(sentry["tracker"]["battle_mode"].as<std::string>() == "3v3");
     CHECK(sentry["gimbal"]["angle_mode"].as<std::string>() == "relative");
     CHECK(sentry["gimbal"]["link_timeout_ms"].as<int>() == 500);
     CHECK(sentry["imu"]["name"].as<std::string>() == "seasky");
@@ -426,6 +436,1229 @@ void test_version()
   CHECK(info.find(CV_VERSION) != std::string::npos);
   CHECK(info.find("c++") != std::string::npos);
 }
+
+// ============================================================================
+// Tracker 单元测试：3v3 多目标跟踪/选目标 + 1v1 单目标兼容
+//
+// 直接构造“已 solved”的合成 Armor 喂给 Tracker（不经过相机/Detector/Solver）：
+//   - color 固定为敌方蓝（与 configs/*.yaml 的 enemy_color 一致）；
+//   - xyz_in_world 用于世界系数据关联与 EKF 量测；
+//   - center 用于触发原 score() 的中心权重（离图像中心越近，score 越小）。
+//
+// 测试用临时 yaml 显式给出 tracker 参数和 target_priority 映射（见 kDefaultPriorityYaml），
+// 这样后续按用户确认修改 configs/ 或代码默认映射时，行为测试不受影响；
+// 仅 test_tracker_3v3_default_priority_assumptions 固定校验代码内置的默认假设。
+// 真实 configs/sentry.yaml、infantry.yaml 的端到端行为由 sentry_mock/infantry_mock/pipeline_test 覆盖。
+// ============================================================================
+using SteadyClock = std::chrono::steady_clock;
+
+const cv::Size kTrackerImageSize(1440, 1080);
+const std::chrono::microseconds kTrackerFrameDt(8333);  // ~120 fps
+
+const char * const kDefaultPriorityYaml =
+  "  target_priority:\n"
+  "    infantry: [two, three, four, five]\n"
+  "    sentry: [sentry]\n"
+  "    heavy: [one]\n";
+
+// 生成仅供测试的 Tracker yaml（Tracker 只读 enemy_color 与 tracker.*，不需要完整配置）。
+std::string tracker_test_yaml(
+  const std::string & battle_mode, int min_detect_count, int max_temp_lost_count,
+  const std::string & priority_yaml = "", double max_speed = 20.0)
+{
+  std::string text;
+  text += "enemy_color: blue\n";
+  text += "tracker:\n";
+  text += "  battle_mode: " + battle_mode + "\n";
+  text += "  min_detect_count: " + std::to_string(min_detect_count) + "\n";
+  text += "  max_temp_lost_count: " + std::to_string(max_temp_lost_count) + "\n";
+  text += "  association_radius: 1.0\n";
+  text += "  association_max_margin: 1.0\n";
+  text += "  accel_noise: 5.0\n";
+  text += "  measurement_noise: 0.05\n";
+  text += "  max_speed: " + std::to_string(max_speed) + "\n";
+  if (!priority_yaml.empty()) text += priority_yaml;
+  return text;
+}
+
+// 临时配置文件 RAII：构造时写入，析构时删除。路径在系统临时目录，不污染仓库。
+struct TempTrackerConfig
+{
+  std::filesystem::path path;
+  bool ok = false;
+
+  TempTrackerConfig(const std::string & name, const std::string & yaml)
+  {
+    path = std::filesystem::temp_directory_path() / ("yc_vision_" + name + ".yaml");
+    std::ofstream out(path);
+    ok = static_cast<bool>(out);
+    if (ok) {
+      out << yaml;
+      out.flush();
+      ok = static_cast<bool>(out);
+    }
+  }
+
+  ~TempTrackerConfig()
+  {
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+  }
+
+  TempTrackerConfig(const TempTrackerConfig &) = delete;
+  TempTrackerConfig & operator=(const TempTrackerConfig &) = delete;
+};
+
+auto_aim::Armor tracker_armor(
+  auto_aim::ArmorName name, auto_aim::ArmorType type, const cv::Vec3d & xyz,
+  const cv::Point2f & center)
+{
+  auto_aim::Armor armor;
+  armor.solved = true;
+  armor.color = auto_aim::blue;
+  armor.type = type;
+  armor.name = name;
+  armor.xyz_in_world = xyz;
+  armor.xyz_in_gimbal = xyz;
+  armor.distance = cv::norm(xyz);
+  armor.center = center;
+  return armor;
+}
+
+const auto_aim::TrackInfo * track_info_by_id(
+  const std::vector<auto_aim::TrackInfo> & infos, int id)
+{
+  for (const auto & info : infos) {
+    if (info.id == id) return &info;
+  }
+  return nullptr;
+}
+
+const auto_aim::TrackInfo * track_info_by_name(
+  const std::vector<auto_aim::TrackInfo> & infos, const std::string & name)
+{
+  for (const auto & info : infos) {
+    if (info.name == name) return &info;
+  }
+  return nullptr;
+}
+
+// 代码内置默认映射（yaml 未写 tracker.target_priority 时生效）：
+//   步兵={two,three,four,five} > 哨兵={sentry} > 重装={one}；not_armor/未列出 -> unknown。
+// 注意：当前最终装甲数字/图标映射尚未确认；若后续按用户确认修改了代码默认值，
+// 需同步更新本测试（改 configs/ 里 target_priority 则不影响本测试）。
+void test_tracker_3v3_default_priority_assumptions()
+{
+  tools::logger()->set_level(tools::LogLevel::warn);
+  struct Expectation
+  {
+    auto_aim::ArmorName armor_name;
+    const char * text;
+    int priority;
+    const char * group;
+  };
+  const Expectation cases[] = {
+    {auto_aim::one, "one", 1, "heavy"},
+    {auto_aim::two, "two", 3, "infantry"},
+    {auto_aim::three, "three", 3, "infantry"},
+    {auto_aim::four, "four", 3, "infantry"},
+    {auto_aim::five, "five", 3, "infantry"},
+    {auto_aim::sentry, "sentry", 2, "sentry"},
+    {auto_aim::not_armor, "not_armor", 0, "unknown"},
+  };
+
+  for (const auto & expectation : cases) {
+    // 临时 yaml 故意不写 target_priority，走代码内置默认映射。
+    TempTrackerConfig config(
+      std::string("3v3_default_") + expectation.text, tracker_test_yaml("3v3", 3, 15));
+    CHECK(config.ok);
+    auto_aim::Tracker tracker(config.path.string());
+    const auto armor = tracker_armor(
+      expectation.armor_name, auto_aim::small, {3.0, 0.0, 0.2}, {720.0f, 540.0f});
+    auto t = SteadyClock::now();
+    std::list<auto_aim::Target> targets;
+    for (int f = 0; f < 3; ++f) {
+      targets = tracker.track({armor}, t, kTrackerImageSize);
+      t += kTrackerFrameDt;
+    }
+    CHECK(targets.size() == 1);
+    const auto infos = tracker.tracks();
+    CHECK(infos.size() == 1);
+    if (infos.size() == 1) {
+      CHECK(infos[0].name == expectation.text);
+      CHECK(infos[0].priority == expectation.priority);
+      CHECK(infos[0].priority_group == expectation.group);
+    }
+  }
+}
+
+// 双目标同时跟踪 + 优先级排序：步兵 > 哨兵（即使哨兵 score 更好）。
+void test_tracker_3v3_dual_targets()
+{
+  tools::logger()->set_level(tools::LogLevel::warn);
+  TempTrackerConfig config(
+    "3v3_dual_targets", tracker_test_yaml("3v3", 3, 15, kDefaultPriorityYaml));
+  CHECK(config.ok);
+  auto_aim::Tracker tracker(config.path.string());
+  CHECK(tracker.multi_target());
+
+  // 哨兵离图像中心更近（score 更好），步兵偏离中心（score 更差），但步兵优先级更高。
+  const auto_aim::Armor sentry_armor = tracker_armor(
+    auto_aim::sentry, auto_aim::small, {3.0, -0.7, 0.2}, {720.0f, 540.0f});
+  const auto_aim::Armor infantry_armor = tracker_armor(
+    auto_aim::two, auto_aim::small, {3.0, 0.7, 0.2}, {1100.0f, 540.0f});
+  const std::list<auto_aim::Armor> both = {sentry_armor, infantry_armor};
+
+  auto t = SteadyClock::now();
+  auto step = [&](const std::list<auto_aim::Armor> & armors) {
+    auto targets = tracker.track(armors, t, kTrackerImageSize);
+    t += kTrackerFrameDt;
+    return targets;
+  };
+
+  // 前两帧：两条 tentative，不选目标、不返回 Target、不暴露 tracked_armor。
+  auto targets = step(both);
+  CHECK(targets.empty());
+  CHECK(tracker.track_count() == 2);
+  CHECK(tracker.selected_track_id() == -1);
+  CHECK(tracker.state() == "lost");
+  CHECK(tracker.tracked_armor() == nullptr);
+  {
+    const auto infos = tracker.tracks();
+    CHECK(infos.size() == 2);
+    for (const auto & info : infos) {
+      CHECK(info.state == "tentative");
+      CHECK(!info.selected);
+      CHECK(info.updated);  // 本帧已关联到量测，但 tentative 不参与选目标/不开火
+      CHECK(info.hits == 1);
+    }
+  }
+
+  targets = step(both);
+  CHECK(targets.empty());
+  CHECK(tracker.track_count() == 2);
+  CHECK(tracker.selected_track_id() == -1);
+
+  // 第 3 帧：两条同时确认 tracking；选中步兵（优先级 3 > 2），尽管哨兵 score 更小。
+  targets = step(both);
+  CHECK(targets.size() == 2);
+  CHECK(tracker.track_count() == 2);
+  CHECK(tracker.state() == "tracking");
+
+  const auto infos = tracker.tracks();
+  CHECK(infos.size() == 2);
+  const auto * sentry_info = track_info_by_name(infos, "sentry");
+  const auto * infantry_info = track_info_by_name(infos, "two");
+  CHECK(sentry_info != nullptr);
+  CHECK(infantry_info != nullptr);
+  CHECK(!infos.empty() && infos.front().selected);
+  if (!infos.empty() && sentry_info != nullptr && infantry_info != nullptr) {
+    CHECK(infos.front().id == infantry_info->id);
+    CHECK(infantry_info->state == "tracking");
+    CHECK(sentry_info->state == "tracking");
+    CHECK(infantry_info->priority == 3);
+    CHECK(infantry_info->priority_group == "infantry");
+    CHECK(sentry_info->priority == 2);
+    CHECK(sentry_info->priority_group == "sentry");
+    CHECK(infantry_info->score > sentry_info->score);  // 优先级压过 score
+  }
+  const int selected_id = tracker.selected_track_id();
+  CHECK(selected_id >= 0);
+  const auto * selected_info = track_info_by_id(infos, selected_id);
+  CHECK(selected_info != nullptr);
+  if (selected_info != nullptr) {
+    CHECK(selected_info->name == "two");
+    CHECK(selected_info->selected);
+  }
+  CHECK(tracker.tracked_armor() != nullptr);
+  if (tracker.tracked_armor() != nullptr) {
+    CHECK(tracker.tracked_armor()->name == auto_aim::two);
+  }
+
+  // front() = 选中目标（步兵），第二个是哨兵。
+  CHECK_NEAR(targets.front().xyz()[0], 3.0, 1e-6);
+  CHECK_NEAR(targets.front().xyz()[1], 0.7, 1e-6);
+  CHECK_NEAR(targets.front().xyz()[2], 0.2, 1e-6);
+  CHECK_NEAR(targets.back().xyz()[0], 3.0, 1e-6);
+  CHECK_NEAR(targets.back().xyz()[1], -0.7, 1e-6);
+
+  // 再跑 8 帧：关联稳定、轨迹 id 不跳变、选中不来回切。
+  for (int f = 0; f < 8; ++f) {
+    targets = step(both);
+    CHECK(targets.size() == 2);
+    CHECK(tracker.track_count() == 2);
+    CHECK(tracker.selected_track_id() == selected_id);
+  }
+  {
+    const auto stable = tracker.tracks();
+    CHECK(stable.size() == 2);
+    if (stable.size() == 2) {
+      CHECK(stable[0].id == selected_id);
+      CHECK(stable[0].name == "two");
+      CHECK(stable[1].name == "sentry");
+      CHECK(stable[0].hits == 11);
+      CHECK(stable[1].hits == 11);
+    }
+  }
+}
+
+// 高优先级确认后切换：重装 -> 哨兵 -> 步兵；tentative 阶段不切换，返回列表按优先级排序。
+void test_tracker_3v3_priority_switch()
+{
+  tools::logger()->set_level(tools::LogLevel::warn);
+  TempTrackerConfig config(
+    "3v3_priority_switch", tracker_test_yaml("3v3", 3, 15, kDefaultPriorityYaml));
+  CHECK(config.ok);
+  auto_aim::Tracker tracker(config.path.string());
+
+  // 重装 one 大装甲板在图像中心附近（score 最好）；哨兵/步兵依次更差。
+  const auto_aim::Armor heavy = tracker_armor(
+    auto_aim::one, auto_aim::big, {3.5, -1.2, 0.2}, {720.0f, 540.0f});
+  const auto_aim::Armor sentry_armor = tracker_armor(
+    auto_aim::sentry, auto_aim::small, {3.5, 0.0, 0.2}, {900.0f, 540.0f});
+  const auto_aim::Armor infantry_armor = tracker_armor(
+    auto_aim::two, auto_aim::small, {3.5, 1.2, 0.2}, {1000.0f, 540.0f});
+
+  auto t = SteadyClock::now();
+  auto step = [&](const std::list<auto_aim::Armor> & armors) {
+    auto targets = tracker.track(armors, t, kTrackerImageSize);
+    t += kTrackerFrameDt;
+    return targets;
+  };
+
+  // 0..5：只有重装 -> 确认并选中。
+  auto targets = step({heavy});
+  CHECK(targets.empty());
+  targets = step({heavy});
+  CHECK(targets.empty());
+  targets = step({heavy});
+  CHECK(targets.size() == 1);
+  CHECK(tracker.state() == "tracking");
+  const int heavy_id = tracker.selected_track_id();
+  CHECK(heavy_id >= 0);
+  for (int f = 0; f < 3; ++f) {
+    targets = step({heavy});
+    CHECK(targets.size() == 1);
+    CHECK(tracker.selected_track_id() == heavy_id);
+  }
+
+  // 6..7：哨兵出现但仍是 tentative，保持重装。
+  targets = step({heavy, sentry_armor});
+  CHECK(targets.size() == 1);
+  CHECK(tracker.selected_track_id() == heavy_id);
+  CHECK(tracker.track_count() == 2);
+  targets = step({heavy, sentry_armor});
+  CHECK(targets.size() == 1);
+  CHECK(tracker.selected_track_id() == heavy_id);
+
+  // 8：哨兵确认 tracking -> 切到哨兵（优先级 2 > 1）。
+  targets = step({heavy, sentry_armor});
+  CHECK(targets.size() == 2);
+  const int sentry_id = tracker.selected_track_id();
+  CHECK(sentry_id >= 0);
+  CHECK(sentry_id != heavy_id);
+  CHECK(tracker.state() == "tracking");
+  {
+    const auto infos = tracker.tracks();
+    const auto * sentry_info = track_info_by_id(infos, sentry_id);
+    CHECK(sentry_info != nullptr);
+    if (sentry_info != nullptr) {
+      CHECK(sentry_info->name == "sentry");
+      CHECK(sentry_info->priority == 2);
+      CHECK(sentry_info->selected);
+    }
+    CHECK(track_info_by_id(infos, heavy_id) != nullptr);
+  }
+
+  // 9..10：保持哨兵。
+  targets = step({heavy, sentry_armor});
+  CHECK(targets.size() == 2);
+  CHECK(tracker.selected_track_id() == sentry_id);
+  targets = step({heavy, sentry_armor});
+  CHECK(tracker.selected_track_id() == sentry_id);
+
+  // 11..12：步兵出现但未确认（tentative），保持哨兵，且不返回 tentative。
+  targets = step({heavy, sentry_armor, infantry_armor});
+  CHECK(targets.size() == 2);
+  CHECK(tracker.selected_track_id() == sentry_id);
+  CHECK(tracker.track_count() == 3);
+  targets = step({heavy, sentry_armor, infantry_armor});
+  CHECK(targets.size() == 2);
+  CHECK(tracker.selected_track_id() == sentry_id);
+
+  // 13：步兵确认 -> 切到步兵；返回 3 个，选中在前，其余按优先级（哨兵 > 重装）排序。
+  targets = step({heavy, sentry_armor, infantry_armor});
+  CHECK(targets.size() == 3);
+  const int infantry_id = tracker.selected_track_id();
+  CHECK(infantry_id >= 0);
+  CHECK(infantry_id != sentry_id);
+  CHECK(infantry_id != heavy_id);
+  CHECK(tracker.state() == "tracking");
+  {
+    const auto infos = tracker.tracks();
+    CHECK(infos.size() == 3);
+    if (infos.size() == 3) {
+      CHECK(infos[0].id == infantry_id);
+      CHECK(infos[0].name == "two");
+      CHECK(infos[0].selected);
+      CHECK(infos[1].name == "sentry");
+      CHECK(!infos[1].selected);
+      CHECK(infos[2].name == "one");
+      CHECK(!infos[2].selected);
+    }
+  }
+  auto it = targets.begin();
+  CHECK_NEAR(it->xyz()[1], 1.2, 1e-6);
+  ++it;
+  CHECK_NEAR(it->xyz()[1], 0.0, 1e-6);
+  ++it;
+  CHECK_NEAR(it->xyz()[1], -1.2, 1e-6);
+
+  // 14..15：保持步兵，不来回切。
+  targets = step({heavy, sentry_armor, infantry_armor});
+  CHECK(targets.size() == 3);
+  CHECK(tracker.selected_track_id() == infantry_id);
+  targets = step({heavy, sentry_armor, infantry_armor});
+  CHECK(tracker.selected_track_id() == infantry_id);
+}
+
+// 同优先级滞回：后出现的同优先级目标 score 更好，也不抢当前锁定。
+void test_tracker_3v3_same_priority_hysteresis()
+{
+  tools::logger()->set_level(tools::LogLevel::warn);
+  TempTrackerConfig config(
+    "3v3_hysteresis", tracker_test_yaml("3v3", 3, 15, kDefaultPriorityYaml));
+  CHECK(config.ok);
+  auto_aim::Tracker tracker(config.path.string());
+
+  // 两个都是步兵（two / three 都映射到 infantry）。
+  // first 先出现但 score 明显更差；second 后出现且 score 更好。
+  const auto_aim::Armor first = tracker_armor(
+    auto_aim::two, auto_aim::small, {3.2, -0.7, 0.2}, {1120.0f, 540.0f});
+  const auto_aim::Armor second = tracker_armor(
+    auto_aim::three, auto_aim::small, {3.0, 0.7, 0.2}, {740.0f, 540.0f});
+
+  auto t = SteadyClock::now();
+  auto step = [&](const std::list<auto_aim::Armor> & armors) {
+    auto targets = tracker.track(armors, t, kTrackerImageSize);
+    t += kTrackerFrameDt;
+    return targets;
+  };
+
+  // 0..4：只有 first -> 确认并选中 first。
+  auto targets = step({first});
+  CHECK(targets.empty());
+  targets = step({first});
+  CHECK(targets.empty());
+  targets = step({first});
+  CHECK(targets.size() == 1);
+  const int first_id = tracker.selected_track_id();
+  CHECK(first_id >= 0);
+  CHECK_NEAR(targets.front().xyz()[1], -0.7, 1e-6);
+  targets = step({first});
+  targets = step({first});
+  CHECK(tracker.selected_track_id() == first_id);
+
+  // 5..7：second 出现，tentative 阶段保持 first。
+  int second_id = -1;
+  for (int f = 0; f < 3; ++f) {
+    targets = step({first, second});
+    CHECK(tracker.selected_track_id() == first_id);
+    if (f < 2) {
+      CHECK(targets.size() == 1);
+    }
+  }
+  // 7：second 已确认 tracking；同优先级不切，继续锁定 first。
+  CHECK(targets.size() == 2);
+  {
+    const auto infos = tracker.tracks();
+    CHECK(infos.size() == 2);
+    const auto * second_info = track_info_by_name(infos, "three");
+    CHECK(second_info != nullptr);
+    if (second_info != nullptr) {
+      second_id = second_info->id;
+      CHECK(second_info->state == "tracking");
+      CHECK(second_info->priority == 3);
+      CHECK(!second_info->selected);
+    }
+  }
+  CHECK(second_id >= 0);
+  CHECK(second_id != first_id);
+
+  // 8..12：second 的 score 更好，但同优先级保持 first（滞回），不来回切。
+  for (int f = 0; f < 5; ++f) {
+    targets = step({first, second});
+    CHECK(targets.size() == 2);
+    CHECK(tracker.selected_track_id() == first_id);
+    CHECK_NEAR(targets.front().xyz()[1], -0.7, 1e-6);
+    CHECK_NEAR(targets.back().xyz()[1], 0.7, 1e-6);
+  }
+  {
+    const auto infos = tracker.tracks();
+    const auto * first_info = track_info_by_id(infos, first_id);
+    const auto * second_info = track_info_by_id(infos, second_id);
+    CHECK(first_info != nullptr);
+    CHECK(second_info != nullptr);
+    if (first_info != nullptr && second_info != nullptr) {
+      CHECK(first_info->selected);
+      CHECK(!second_info->selected);
+      CHECK(second_info->score < first_info->score);  // 若不是滞回，second 本该胜出
+      CHECK(second_info->state == "tracking");
+      CHECK(first_info->state == "tracking");
+      CHECK(first_info->hits == 13);   // f=0..12
+      CHECK(second_info->hits == 8);   // f=5..12
+    }
+  }
+}
+
+// 交叉场景：两个同类型、同优先级目标相向运动并交叉，EKF 预测 + 全局贪心关联
+// 应保持各自轨迹 id 不互换、不产生重复轨迹；交叉后仍各自跟踪原目标。
+void test_tracker_3v3_crossing()
+{
+  tools::logger()->set_level(tools::LogLevel::warn);
+  TempTrackerConfig config(
+    "3v3_crossing", tracker_test_yaml("3v3", 3, 15, kDefaultPriorityYaml));
+  CHECK(config.ok);
+  auto_aim::Tracker tracker(config.path.string());
+
+  const double frame_s = 1.0 / 120.0;
+  auto t = SteadyClock::now();
+  auto step = [&](const std::list<auto_aim::Armor> & armors) {
+    auto targets = tracker.track(armors, t, kTrackerImageSize);
+    t += kTrackerFrameDt;
+    return targets;
+  };
+
+  // A 沿 +y、B 沿 -y 相向运动（各 1.0 m/s），x 方向错开 0.2 m 便于交叉时区分；
+  // f=0 时 y=∓0.8，约 f=96 时交叉。A 的 center 更靠近图像中心，初始 score 更好。
+  auto make_a = [&](int frame) {
+    return tracker_armor(
+      auto_aim::two, auto_aim::small, {3.0, -0.8 + 1.0 * frame * frame_s, 0.2},
+      {720.0f, 540.0f});
+  };
+  auto make_b = [&](int frame) {
+    return tracker_armor(
+      auto_aim::two, auto_aim::small, {3.2, 0.8 - 1.0 * frame * frame_s, 0.2},
+      {1000.0f, 540.0f});
+  };
+
+  constexpr int kCrossFrames = 120;
+  int a_id = -1;
+  int b_id = -1;
+  for (int f = 0; f < kCrossFrames; ++f) {
+    const auto targets = step({make_a(f), make_b(f)});
+    if (f < 2) {
+      CHECK(targets.empty());
+      continue;
+    }
+    CHECK(targets.size() == 2);
+    CHECK(tracker.track_count() == 2);
+    CHECK(tracker.state() == "tracking");
+    if (f == 2) {
+      for (const auto & info : tracker.tracks()) {
+        // 初始时 A 的 x=3.0、B 的 x=3.2；按 x 区分两条轨迹的 id。
+        if (info.armor.xyz_in_world[0] < 3.1) {
+          a_id = info.id;
+        } else {
+          b_id = info.id;
+        }
+      }
+      CHECK(a_id >= 0);
+      CHECK(b_id >= 0);
+      CHECK(a_id != b_id);
+    }
+    // 同优先级滞回：A 初始 score 更好并被选中，交叉后仍保持 A。
+    CHECK(tracker.selected_track_id() == a_id);
+  }
+  CHECK(tracker.track_count() == 2);
+  CHECK(tracker.selected_track_id() == a_id);
+
+  // 交叉后（f=119，t≈0.992 s）：A 应到 y≈+0.192、B 到 y≈-0.192，id 未互换。
+  const double expected_a_y = -0.8 + 1.0 * (kCrossFrames - 1) * frame_s;
+  const auto infos = tracker.tracks();
+  const auto * a_info = track_info_by_id(infos, a_id);
+  const auto * b_info = track_info_by_id(infos, b_id);
+  CHECK(a_info != nullptr);
+  CHECK(b_info != nullptr);
+  if (a_info != nullptr && b_info != nullptr) {
+    CHECK(a_info->state == "tracking");
+    CHECK(b_info->state == "tracking");
+    CHECK(a_info->hits == kCrossFrames);
+    CHECK(b_info->hits == kCrossFrames);
+    CHECK_NEAR(a_info->armor.xyz_in_world[0], 3.0, 1e-6);
+    CHECK_NEAR(b_info->armor.xyz_in_world[0], 3.2, 1e-6);
+    CHECK_NEAR(a_info->armor.xyz_in_world[1], expected_a_y, 0.02);
+    CHECK_NEAR(b_info->armor.xyz_in_world[1], -expected_a_y, 0.02);
+    CHECK_NEAR(a_info->target.xyz()[0], 3.0, 0.05);
+    CHECK_NEAR(b_info->target.xyz()[0], 3.2, 0.05);
+    CHECK_NEAR(a_info->target.xyz()[1], expected_a_y, 0.05);
+    CHECK_NEAR(b_info->target.xyz()[1], -expected_a_y, 0.05);
+  }
+}
+
+// 短时遮挡：选中目标丢失 6 帧（< max_temp_lost_count=15）期间保持选中、
+// 继续预测（updated=false），重新出现后同一轨迹 id 恢复 tracking。
+void test_tracker_3v3_occlusion_recovery()
+{
+  tools::logger()->set_level(tools::LogLevel::warn);
+  TempTrackerConfig config(
+    "3v3_occlusion", tracker_test_yaml("3v3", 3, 15, kDefaultPriorityYaml));
+  CHECK(config.ok);
+  auto_aim::Tracker tracker(config.path.string());
+  const double frame_s = 1.0 / 120.0;
+  auto t = SteadyClock::now();
+  auto step = [&](const std::list<auto_aim::Armor> & armors) {
+    auto targets = tracker.track(armors, t, kTrackerImageSize);
+    t += kTrackerFrameDt;
+    return targets;
+  };
+
+  // 步兵 A 沿 x 以 1.5 m/s 匀速运动；哨兵 B 静止。
+  auto make_infantry = [&](int frame) {
+    return tracker_armor(
+      auto_aim::two, auto_aim::small, {3.0 + 1.5 * frame * frame_s, -0.8, 0.2},
+      {720.0f, 540.0f});
+  };
+  const auto sentry_armor = tracker_armor(
+    auto_aim::sentry, auto_aim::small, {3.0, 0.8, 0.2}, {1000.0f, 540.0f});
+
+  std::list<auto_aim::Target> targets;
+  for (int f = 0; f < 6; ++f) {
+    targets = step({make_infantry(f)});
+    if (f < 2) {
+      CHECK(targets.empty());
+    } else {
+      CHECK(targets.size() == 1);
+    }
+  }
+  CHECK(tracker.state() == "tracking");
+  const int infantry_id = tracker.selected_track_id();
+  CHECK(infantry_id >= 0);
+
+  // 6..12：哨兵 B 出现并确认；A 优先级更高，持续选中 A。
+  int sentry_id = -1;
+  for (int f = 6; f <= 12; ++f) {
+    targets = step({make_infantry(f), sentry_armor});
+    CHECK(tracker.selected_track_id() == infantry_id);
+    CHECK(tracker.state() == "tracking");
+    if (f >= 8) {
+      CHECK(targets.size() == 2);
+      const auto infos = tracker.tracks();
+      const auto * b_info = track_info_by_name(infos, "sentry");
+      CHECK(b_info != nullptr);
+      if (b_info != nullptr) {
+        CHECK(b_info->state == "tracking");
+        if (sentry_id < 0) sentry_id = b_info->id;
+        CHECK(b_info->id == sentry_id);
+      }
+    }
+  }
+  CHECK(sentry_id >= 0);
+  CHECK(sentry_id != infantry_id);
+
+  // 13..18：A 被遮挡 6 帧，B 仍可见；A 保持 temp_lost 且继续被选中。
+  for (int f = 13; f <= 18; ++f) {
+    targets = step({sentry_armor});
+    CHECK(targets.size() == 2);
+    CHECK(tracker.state() == "temp_lost");
+    CHECK(tracker.selected_track_id() == infantry_id);
+    CHECK(tracker.track_count() == 2);
+    CHECK(tracker.tracked_armor() != nullptr);
+    CHECK(!targets.front().updated());
+  }
+  {
+    const auto infos = tracker.tracks();
+    const auto * a_info = track_info_by_id(infos, infantry_id);
+    const auto * b_info = track_info_by_id(infos, sentry_id);
+    CHECK(a_info != nullptr);
+    CHECK(b_info != nullptr);
+    if (a_info != nullptr) {
+      CHECK(a_info->state == "temp_lost");
+      CHECK(a_info->selected);
+      CHECK(a_info->temp_lost_count == 6);
+      CHECK(a_info->detect_count == 0);
+      CHECK(!a_info->updated);
+      CHECK(a_info->hits == 13);  // f=0..12
+    }
+    if (b_info != nullptr) {
+      CHECK(b_info->state == "tracking");
+      CHECK(b_info->updated);
+      CHECK(!b_info->selected);
+    }
+    // 遮挡期间仍按 EKF 速度外推：预测 x 应明显越过初始 3.0 m。
+    const double predicted_x = targets.front().xyz()[0];
+    CHECK(predicted_x > 3.05);
+    CHECK(predicted_x < 3.40);
+    CHECK_NEAR(targets.front().xyz()[1], -0.8, 1e-6);
+  }
+
+  // 19..22：A 重新出现 -> 同一轨迹 id 恢复 tracking，仍选中 A；B 不受影响。
+  for (int f = 19; f <= 22; ++f) {
+    const auto current = make_infantry(f);
+    targets = step({current, sentry_armor});
+    CHECK(targets.size() == 2);
+    CHECK(tracker.state() == "tracking");
+    CHECK(tracker.selected_track_id() == infantry_id);
+    CHECK(tracker.track_count() == 2);
+    CHECK(targets.front().updated());
+    CHECK(tracker.tracked_armor() != nullptr);
+    if (tracker.tracked_armor() != nullptr) {
+      CHECK_NEAR(tracker.tracked_armor()->xyz_in_world[0], current.xyz_in_world[0], 1e-9);
+    }
+    CHECK_NEAR(targets.front().xyz()[0], current.xyz_in_world[0], 0.15);
+    CHECK_NEAR(targets.front().xyz()[1], -0.8, 0.05);
+  }
+  {
+    const auto infos = tracker.tracks();
+    const auto * a_info = track_info_by_id(infos, infantry_id);
+    const auto * b_info = track_info_by_id(infos, sentry_id);
+    CHECK(a_info != nullptr);
+    CHECK(b_info != nullptr);
+    if (a_info != nullptr) {
+      CHECK(a_info->state == "tracking");
+      CHECK(a_info->temp_lost_count == 0);
+      CHECK(a_info->hits == 17);  // 13 + 4
+      CHECK(a_info->selected);
+    }
+    if (b_info != nullptr) {
+      CHECK(b_info->state == "tracking");
+      CHECK(b_info->id == sentry_id);
+    }
+  }
+}
+
+// 当前目标丢失（超过 max_temp_lost_count 被删除）后重新选目标；
+// 更高优先级目标重新出现并确认后切回（新轨迹 id）。
+void test_tracker_3v3_reselect_after_loss()
+{
+  tools::logger()->set_level(tools::LogLevel::warn);
+  TempTrackerConfig config(
+    "3v3_reselect", tracker_test_yaml("3v3", 3, 15, kDefaultPriorityYaml));
+  CHECK(config.ok);
+  auto_aim::Tracker tracker(config.path.string());
+
+  const auto_aim::Armor infantry = tracker_armor(
+    auto_aim::two, auto_aim::small, {3.0, -0.8, 0.2}, {720.0f, 540.0f});
+  const auto_aim::Armor sentry_armor = tracker_armor(
+    auto_aim::sentry, auto_aim::small, {3.0, 0.8, 0.2}, {1000.0f, 540.0f});
+
+  auto t = SteadyClock::now();
+  auto step = [&](const std::list<auto_aim::Armor> & armors) {
+    auto targets = tracker.track(armors, t, kTrackerImageSize);
+    t += kTrackerFrameDt;
+    return targets;
+  };
+
+  // 0..7：步兵与哨兵同时出现并同时确认；按优先级选中步兵，哨兵不被选中。
+  std::list<auto_aim::Target> targets;
+  for (int f = 0; f < 8; ++f) {
+    targets = step({infantry, sentry_armor});
+    if (f < 2) CHECK(targets.empty());
+  }
+  CHECK(targets.size() == 2);
+  CHECK(tracker.state() == "tracking");
+  const int infantry_id = tracker.selected_track_id();
+  CHECK(infantry_id >= 0);
+  int sentry_id = -1;
+  {
+    const auto infos = tracker.tracks();
+    const auto * b_info = track_info_by_name(infos, "sentry");
+    CHECK(b_info != nullptr);
+    if (b_info != nullptr) {
+      sentry_id = b_info->id;
+      CHECK(b_info->state == "tracking");
+      CHECK(!b_info->selected);
+    }
+  }
+  CHECK(sentry_id >= 0);
+  CHECK(sentry_id != infantry_id);
+  CHECK_NEAR(targets.front().xyz()[1], -0.8, 1e-6);
+
+  // 8..22：步兵消失 15 帧（恰好在 temp_lost 宽限期内），保持选中步兵；哨兵持续 tracking。
+  for (int f = 0; f < 15; ++f) {
+    targets = step({sentry_armor});
+    CHECK(targets.size() == 2);
+    CHECK(tracker.state() == "temp_lost");
+    CHECK(tracker.selected_track_id() == infantry_id);
+    CHECK(tracker.track_count() == 2);
+    CHECK_NEAR(targets.front().xyz()[1], -0.8, 1e-6);
+    CHECK(!targets.front().updated());
+  }
+
+  // 第 16 帧未命中：步兵轨迹删除 -> 重新选目标，选中仍可见的哨兵。
+  targets = step({sentry_armor});
+  CHECK(targets.size() == 1);
+  CHECK(tracker.state() == "tracking");
+  CHECK(tracker.selected_track_id() == sentry_id);
+  CHECK(tracker.track_count() == 1);
+  CHECK(tracker.tracked_armor() != nullptr);
+  if (tracker.tracked_armor() != nullptr) {
+    CHECK(tracker.tracked_armor()->name == auto_aim::sentry);
+  }
+  CHECK_NEAR(targets.front().xyz()[1], 0.8, 1e-6);
+  {
+    const auto infos = tracker.tracks();
+    CHECK(infos.size() == 1);
+    if (infos.size() == 1) {
+      CHECK(infos[0].id == sentry_id);
+      CHECK(infos[0].selected);
+      CHECK(infos[0].state == "tracking");
+    }
+  }
+
+  // 23..25：步兵重新出现；tentative 阶段不切换、不返回；确认后（优先级更高）切回新轨迹。
+  targets = step({infantry, sentry_armor});
+  CHECK(targets.size() == 1);
+  CHECK(tracker.selected_track_id() == sentry_id);
+  CHECK(tracker.track_count() == 2);
+  targets = step({infantry, sentry_armor});
+  CHECK(targets.size() == 1);
+  CHECK(tracker.selected_track_id() == sentry_id);
+  targets = step({infantry, sentry_armor});
+  CHECK(targets.size() == 2);
+  const int new_infantry_id = tracker.selected_track_id();
+  CHECK(new_infantry_id > infantry_id);
+  CHECK(new_infantry_id != sentry_id);
+  CHECK(tracker.state() == "tracking");
+  CHECK_NEAR(targets.front().xyz()[1], -0.8, 1e-6);
+  {
+    const auto infos = tracker.tracks();
+    CHECK(infos.size() == 2);
+    CHECK(track_info_by_id(infos, infantry_id) == nullptr);  // 旧轨迹已删除
+    const auto * new_info = track_info_by_id(infos, new_infantry_id);
+    CHECK(new_info != nullptr);
+    if (new_info != nullptr) {
+      CHECK(new_info->name == "two");
+      CHECK(new_info->priority == 3);
+      CHECK(new_info->selected);
+      CHECK(new_info->state == "tracking");
+    }
+  }
+}
+
+// 未知/not_armor 回退原 score：两个未知目标按 score 选；
+// 已知兵种（即使 score 更差）确认后优先于未知目标。
+void test_tracker_3v3_unknown_fallback()
+{
+  tools::logger()->set_level(tools::LogLevel::warn);
+  TempTrackerConfig config(
+    "3v3_unknown_fallback", tracker_test_yaml("3v3", 3, 15, kDefaultPriorityYaml));
+  CHECK(config.ok);
+  auto_aim::Tracker tracker(config.path.string());
+
+  const auto_aim::Armor unknown_far = tracker_armor(
+    auto_aim::not_armor, auto_aim::small, {3.0, -0.7, 0.2}, {1120.0f, 540.0f});
+  const auto_aim::Armor unknown_near = tracker_armor(
+    auto_aim::not_armor, auto_aim::small, {3.0, 0.7, 0.2}, {740.0f, 540.0f});
+  // 重装 one：score 比两个未知目标都差，但确认后优先级 1 > 0。
+  const auto_aim::Armor heavy = tracker_armor(
+    auto_aim::one, auto_aim::big, {3.0, 1.9, 0.2}, {1200.0f, 540.0f});
+
+  auto t = SteadyClock::now();
+  auto step = [&](const std::list<auto_aim::Armor> & armors) {
+    auto targets = tracker.track(armors, t, kTrackerImageSize);
+    t += kTrackerFrameDt;
+    return targets;
+  };
+
+  std::list<auto_aim::Target> targets;
+  for (int f = 0; f < 3; ++f) {
+    targets = step({unknown_far, unknown_near});
+    if (f < 2) CHECK(targets.empty());
+  }
+  CHECK(targets.size() == 2);
+  CHECK(tracker.state() == "tracking");
+  const int near_id = tracker.selected_track_id();
+  CHECK(near_id >= 0);
+  CHECK_NEAR(targets.front().xyz()[1], 0.7, 1e-6);
+  {
+    const auto infos = tracker.tracks();
+    CHECK(infos.size() == 2);
+    if (infos.size() == 2) {
+      CHECK(infos[0].selected);
+      CHECK(infos[0].name == "not_armor");
+      CHECK(infos[0].priority == 0);
+      CHECK(infos[0].priority_group == "unknown");
+      CHECK(infos[0].score < infos[1].score);  // 未知目标按原 score 选（center 更近者）
+      CHECK_NEAR(infos[0].armor.center.x, 740.0, 1e-6);
+      CHECK_NEAR(infos[1].armor.center.x, 1120.0, 1e-6);
+    }
+  }
+
+  // 保持未知目标锁定（无更高优先级出现）。
+  for (int f = 0; f < 3; ++f) {
+    targets = step({unknown_far, unknown_near});
+    CHECK(targets.size() == 2);
+    CHECK(tracker.selected_track_id() == near_id);
+  }
+
+  // 重装出现：tentative 阶段不切；确认 tracking 后（priority 1 > 0）切到重装。
+  targets = step({unknown_far, unknown_near, heavy});
+  CHECK(targets.size() == 2);
+  CHECK(tracker.selected_track_id() == near_id);
+  CHECK(tracker.track_count() == 3);
+  targets = step({unknown_far, unknown_near, heavy});
+  CHECK(targets.size() == 2);
+  CHECK(tracker.selected_track_id() == near_id);
+  targets = step({unknown_far, unknown_near, heavy});
+  CHECK(targets.size() == 3);
+  const int heavy_id = tracker.selected_track_id();
+  CHECK(heavy_id >= 0);
+  CHECK(heavy_id != near_id);
+  CHECK(tracker.state() == "tracking");
+  CHECK_NEAR(targets.front().xyz()[1], 1.9, 1e-6);
+  {
+    const auto infos = tracker.tracks();
+    CHECK(infos.size() == 3);
+    if (infos.size() == 3) {
+      CHECK(infos[0].id == heavy_id);
+      CHECK(infos[0].name == "one");
+      CHECK(infos[0].priority == 1);
+      CHECK(infos[0].selected);
+      CHECK(infos[0].score > infos[1].score);  // 已知兵种优先于 score 更好的未知目标
+      CHECK(infos[1].priority == 0);
+      CHECK(infos[2].priority == 0);
+      CHECK(infos[1].score < infos[2].score);
+    }
+  }
+}
+
+// dt 异常（> 0.1 s 或时间戳倒退）重置全部轨迹；新观测重新建 tentative 并拿到更大 id。
+void test_tracker_3v3_dt_reset()
+{
+  tools::logger()->set_level(tools::LogLevel::warn);
+  TempTrackerConfig config("3v3_dt_reset", tracker_test_yaml("3v3", 3, 15, kDefaultPriorityYaml));
+  CHECK(config.ok);
+  auto_aim::Tracker tracker(config.path.string());
+  const auto armor = tracker_armor(
+    auto_aim::two, auto_aim::small, {3.0, 0.0, 0.2}, {720.0f, 540.0f});
+  auto t = SteadyClock::now();
+
+  // 正常 120 fps 捕获并确认。
+  std::list<auto_aim::Target> targets;
+  for (int f = 0; f < 3; ++f) {
+    targets = tracker.track({armor}, t, kTrackerImageSize);
+    t += kTrackerFrameDt;
+  }
+  CHECK(targets.size() == 1);
+  const int old_id = tracker.selected_track_id();
+  CHECK(old_id >= 0);
+  targets = tracker.track({armor}, t, kTrackerImageSize);
+  t += kTrackerFrameDt;
+  CHECK(tracker.selected_track_id() == old_id);
+
+  // dt = 0.2 s（> 0.1 s）：重置；本帧观测只建成 tentative。
+  const auto t_gap = t + std::chrono::milliseconds(200);
+  targets = tracker.track({armor}, t_gap, kTrackerImageSize);
+  CHECK(targets.empty());
+  CHECK(tracker.state() == "lost");
+  CHECK(tracker.selected_track_id() == -1);
+  CHECK(tracker.track_count() == 1);
+  CHECK(tracker.tracked_armor() == nullptr);
+  {
+    const auto infos = tracker.tracks();
+    CHECK(infos.size() == 1);
+    if (infos.size() == 1) {
+      CHECK(infos[0].state == "tentative");
+      CHECK(infos[0].id > old_id);
+    }
+  }
+  t = t_gap + kTrackerFrameDt;
+  targets = tracker.track({armor}, t, kTrackerImageSize);
+  t += kTrackerFrameDt;
+  CHECK(targets.empty());  // tentative 第 2 帧
+  targets = tracker.track({armor}, t, kTrackerImageSize);
+  t += kTrackerFrameDt;
+  CHECK(targets.size() == 1);  // 第 3 帧重新确认
+  const int new_id = tracker.selected_track_id();
+  CHECK(new_id > old_id);
+  CHECK(tracker.state() == "tracking");
+  CHECK(tracker.track_count() == 1);
+
+  // 时间戳倒退（dt < 0）：同样全部重置。
+  const auto t_back = t - std::chrono::milliseconds(200);
+  targets = tracker.track({armor}, t_back, kTrackerImageSize);
+  CHECK(targets.empty());
+  CHECK(tracker.state() == "lost");
+  CHECK(tracker.selected_track_id() == -1);
+  CHECK(tracker.track_count() == 1);
+  {
+    const auto infos = tracker.tracks();
+    CHECK(infos.size() == 1);
+    if (infos.size() == 1) {
+      CHECK(infos[0].state == "tentative");
+      CHECK(infos[0].id > new_id);
+    }
+  }
+  t = t_back + kTrackerFrameDt;
+  targets = tracker.track({armor}, t, kTrackerImageSize);
+  t += kTrackerFrameDt;
+  targets = tracker.track({armor}, t, kTrackerImageSize);
+  t += kTrackerFrameDt;
+  CHECK(targets.size() == 1);
+  CHECK(tracker.selected_track_id() > new_id);
+  CHECK(tracker.state() == "tracking");
+}
+
+// 1v1 不退化：多候选中仍只按 score 选一个、只返回 1 个 Target、不启用兵种优先级；
+// temp_lost 保持原行为，丢失后按原逻辑重新捕获。
+void test_tracker_1v1_single_target()
+{
+  tools::logger()->set_level(tools::LogLevel::warn);
+  // 显式配置 1v1 + 优先级映射：验证 1v1 虽然加载了映射，但选目标仍只看 score。
+  TempTrackerConfig config(
+    "1v1_single_target", tracker_test_yaml("1v1", 3, 15, kDefaultPriorityYaml));
+  CHECK(config.ok);
+  auto_aim::Tracker tracker(config.path.string());
+  CHECK(!tracker.multi_target());
+
+  // 1v1 不按兵种优先级：重装 one 离图像中心近（score 更好），步兵 two 偏离中心。
+  const auto_aim::Armor heavy = tracker_armor(
+    auto_aim::one, auto_aim::big, {3.0, -0.7, 0.2}, {720.0f, 540.0f});
+  const auto_aim::Armor infantry = tracker_armor(
+    auto_aim::two, auto_aim::small, {3.0, 0.7, 0.2}, {1100.0f, 540.0f});
+
+  auto t = SteadyClock::now();
+  auto step = [&](const std::list<auto_aim::Armor> & armors) {
+    auto targets = tracker.track(armors, t, kTrackerImageSize);
+    t += kTrackerFrameDt;
+    return targets;
+  };
+
+  // 0..1：候选累计中，无目标。
+  auto targets = step({heavy, infantry});
+  CHECK(targets.empty());
+  CHECK(tracker.state() == "lost");
+  CHECK(tracker.track_count() == 0);
+  CHECK(tracker.selected_track_id() == -1);
+  CHECK(tracker.tracks().empty());
+  targets = step({heavy, infantry});
+  CHECK(targets.empty());
+  CHECK(tracker.track_count() == 0);
+
+  // 2：连续 3 帧后锁定重装（只按 score；步兵优先级更高但不参与 1v1 选择）。
+  targets = step({heavy, infantry});
+  CHECK(targets.size() == 1);
+  CHECK(tracker.state() == "tracking");
+  CHECK(tracker.track_count() == 1);
+  CHECK(tracker.selected_track_id() == 1);
+  {
+    const auto infos = tracker.tracks();
+    CHECK(infos.size() == 1);
+    if (infos.size() == 1) {
+      CHECK(infos[0].id == 1);
+      CHECK(infos[0].selected);
+      CHECK(infos[0].state == "tracking");
+      CHECK(infos[0].name == "one");
+      CHECK(infos[0].priority == 1);
+      CHECK(infos[0].priority_group == "heavy");
+      CHECK(infos[0].updated);
+    }
+  }
+  CHECK(tracker.tracked_armor() != nullptr);
+  if (tracker.tracked_armor() != nullptr) {
+    CHECK(tracker.tracked_armor()->name == auto_aim::one);
+  }
+  CHECK_NEAR(targets.front().xyz()[1], -0.7, 1e-6);
+
+  // 3..10：第二个目标持续存在，1v1 仍只返回 1 个 Target、只维护 1 条轨迹、不切换。
+  for (int f = 0; f < 8; ++f) {
+    targets = step({heavy, infantry});
+    CHECK(targets.size() == 1);
+    CHECK(tracker.track_count() == 1);
+    CHECK(tracker.selected_track_id() == 1);
+    CHECK(tracker.tracks().size() == 1);
+    CHECK_NEAR(targets.front().xyz()[1], -0.7, 1e-6);
+  }
+
+  // 11..25：重装消失 15 帧、步兵仍在；1v1 保持重装 temp_lost（只控制不开火），不切到步兵。
+  for (int f = 0; f < 15; ++f) {
+    targets = step({infantry});
+    CHECK(targets.size() == 1);
+    CHECK(tracker.state() == "temp_lost");
+    CHECK(tracker.track_count() == 1);
+    CHECK(tracker.selected_track_id() == 1);
+    CHECK_NEAR(targets.front().xyz()[1], -0.7, 1e-6);
+    CHECK(!targets.front().updated());
+    CHECK(tracker.tracked_armor() != nullptr);
+  }
+
+  // 第 16 帧丢失：删除目标，本帧返回空。
+  targets = step({infantry});
+  CHECK(targets.empty());
+  CHECK(tracker.state() == "lost");
+  CHECK(tracker.track_count() == 0);
+  CHECK(tracker.selected_track_id() == -1);
+  CHECK(tracker.tracked_armor() == nullptr);
+  CHECK(tracker.tracks().empty());
+
+  // 重新捕获步兵：再连续 3 帧。
+  targets = step({infantry});
+  CHECK(targets.empty());
+  targets = step({infantry});
+  CHECK(targets.empty());
+  targets = step({infantry});
+  CHECK(targets.size() == 1);
+  CHECK(tracker.state() == "tracking");
+  CHECK(tracker.track_count() == 1);
+  CHECK(tracker.selected_track_id() == 1);
+  CHECK(tracker.tracked_armor() != nullptr);
+  if (tracker.tracked_armor() != nullptr) {
+    CHECK(tracker.tracked_armor()->name == auto_aim::two);
+  }
+  CHECK_NEAR(targets.front().xyz()[1], 0.7, 1e-6);
+  CHECK(targets.front().updated());
+}
+
+// 配置可调：用临时 yaml 覆盖 target_priority（two 归重装、three 归步兵、five 未映射）、
+// min_detect_count/max_temp_lost_count/max_speed；并验证 diverged 轨迹删除。
+void test_tracker_priority_config_override()
+{
+  tools::logger()->set_level(tools::LogLevel::warn);
+  // 顺带覆盖数字写法（"2" -> two）与名称写法混用。
+  const char * const custom_priority_yaml =
+    "  target_priority:\n"
+    "    infantry: [three]\n"
+    "    sentry: [sentry]\n"
+    "    heavy: [one, 2]\n";
+  TempTrackerConfig config(
+    "3v3_priority_override", tracker_test_yaml("3v3", 2, 3, custom_priority_yaml, 0.5));
+  CHECK(config.ok);
+  CHECK(std::filesystem::exists(config.path));
+
+  // 覆盖后的映射：two=heavy(1)、three=infantry(3)、five=unknown(0)。
+  // 注意 five 与 two 的 score 都比 three 好；若配置未生效（默认映射），
+  // two/three/five 都会是步兵，结果会选 score 最好的 two。
+  const auto_aim::Armor two_heavy = tracker_armor(
+    auto_aim::two, auto_aim::small, {3.0, -0.7, 0.2}, {720.0f, 540.0f});
+  const auto_aim::Armor three_infantry = tracker_armor(
+    auto_aim::three, auto_aim::small, {3.0, 0.7, 0.2}, {1100.0f, 540.0f});
+  const auto_aim::Armor five_unknown = tracker_armor(
+    auto_aim::five, auto_aim::small, {3.0, -1.9, 0.2}, {730.0f, 540.0f});
+
+  auto_aim::Tracker tracker(config.path.string());
+  CHECK(tracker.multi_target());
+  auto t = SteadyClock::now();
+  auto step = [&](const std::list<auto_aim::Armor> & armors) {
+    auto targets = tracker.track(armors, t, kTrackerImageSize);
+    t += kTrackerFrameDt;
+    return targets;
+  };
+
+  // min_detect_count=2：第 1 帧 tentative，第 2 帧全部确认 tracking。
+  auto targets = step({two_heavy, three_infantry, five_unknown});
+  CHECK(targets.empty());
+  CHECK(tracker.track_count() == 3);
+  CHECK(tracker.selected_track_id() == -1);
+  targets = step({two_heavy, three_infantry, five_unknown});
+  CHECK(targets.size() == 3);
+  CHECK(tracker.state() == "tracking");
+  const int three_id = tracker.selected_track_id();
+  CHECK(three_id >= 0);
+  CHECK_NEAR(targets.front().xyz()[1], 0.7, 1e-6);
+  {
+    const auto infos = tracker.tracks();
+    const auto * three_info = track_info_by_name(infos, "three");
+    const auto * two_info = track_info_by_name(infos, "two");
+    const auto * five_info = track_info_by_name(infos, "five");
+    CHECK(three_info != nullptr);
+    CHECK(two_info != nullptr);
+    CHECK(five_info != nullptr);
+    if (three_info != nullptr && two_info != nullptr && five_info != nullptr) {
+      CHECK(three_info->selected);
+      CHECK(three_info->priority == 3);
+      CHECK(three_info->priority_group == "infantry");
+      CHECK(two_info->priority == 1);
+      CHECK(two_info->priority_group == "heavy");
+      CHECK(five_info->priority == 0);
+      CHECK(five_info->priority_group == "unknown");
+      CHECK(three_info->score > two_info->score);  // 覆盖后的优先级压过 score
+      CHECK(three_info->score > five_info->score);
+    }
+  }
+  // 返回顺序：选中 three 在最前，其后按优先级 two(heavy) -> five(unknown)。
+  {
+    auto it = targets.begin();
+    CHECK_NEAR(it->xyz()[1], 0.7, 1e-6);
+    ++it;
+    CHECK_NEAR(it->xyz()[1], -0.7, 1e-6);
+    ++it;
+    CHECK_NEAR(it->xyz()[1], -1.9, 1e-6);
+  }
+
+  // max_temp_lost_count=3：three 消失 3 帧内保持 temp_lost 选中，第 4 帧删除后重选 two(heavy)。
+  for (int f = 0; f < 3; ++f) {
+    targets = step({two_heavy, five_unknown});
+    CHECK(targets.size() == 3);
+    CHECK(tracker.state() == "temp_lost");
+    CHECK(tracker.selected_track_id() == three_id);
+  }
+  targets = step({two_heavy, five_unknown});
+  CHECK(targets.size() == 2);
+  CHECK(tracker.state() == "tracking");
+  const int two_id = tracker.selected_track_id();
+  CHECK(two_id >= 0);
+  CHECK(two_id != three_id);
+  CHECK(tracker.track_count() == 2);
+  CHECK_NEAR(targets.front().xyz()[1], -0.7, 1e-6);
+  {
+    const auto infos = tracker.tracks();
+    const auto * two_info = track_info_by_id(infos, two_id);
+    CHECK(two_info != nullptr);
+    if (two_info != nullptr) {
+      CHECK(two_info->name == "two");
+      CHECK(two_info->priority == 1);
+      CHECK(two_info->selected);
+    }
+  }
+
+  // diverged 删除：同一配置 max_speed=0.5；目标位置在关联门限内突然跳 0.2 m，
+  // EKF 速度估计发散超过 max_speed，轨迹被删除。
+  {
+    auto_aim::Tracker divergence_tracker(config.path.string());
+    const auto base = tracker_armor(
+      auto_aim::two, auto_aim::small, {3.0, 0.0, 0.2}, {720.0f, 540.0f});
+    const auto jumped = tracker_armor(
+      auto_aim::two, auto_aim::small, {3.2, 0.0, 0.2}, {720.0f, 540.0f});
+    auto dt = SteadyClock::now();
+    auto div_step = [&](const std::list<auto_aim::Armor> & armors) {
+      auto out = divergence_tracker.track(armors, dt, kTrackerImageSize);
+      dt += kTrackerFrameDt;
+      return out;
+    };
+
+    targets = div_step({base});  // tentative 1
+    CHECK(targets.empty());
+    targets = div_step({base});  // tracking 2
+    CHECK(targets.size() == 1);
+    const int old_id = divergence_tracker.selected_track_id();
+    CHECK(old_id >= 0);
+
+    targets = div_step({jumped});  // 跳变 -> diverged -> 删除
+    CHECK(targets.empty());
+    CHECK(divergence_tracker.state() == "lost");
+    CHECK(divergence_tracker.selected_track_id() == -1);
+    CHECK(divergence_tracker.track_count() == 0);
+    CHECK(divergence_tracker.tracks().empty());
+
+    targets = div_step({jumped});  // 下一帧重新建 tentative
+    CHECK(targets.empty());
+    CHECK(divergence_tracker.track_count() == 1);
+    CHECK(divergence_tracker.selected_track_id() == -1);
+    {
+      const auto infos = divergence_tracker.tracks();
+      CHECK(infos.size() == 1);
+      if (infos.size() == 1) {
+        CHECK(infos[0].state == "tentative");
+        CHECK(infos[0].id > old_id);
+      }
+    }
+    targets = div_step({jumped});  // 第 2 帧确认 tracking
+    CHECK(targets.size() == 1);
+    CHECK(divergence_tracker.selected_track_id() > old_id);
+    CHECK(divergence_tracker.state() == "tracking");
+  }
+}
 }  // namespace
 
 int main()
@@ -442,6 +1675,17 @@ int main()
   test_ekf();
   test_transform();
   test_version();
+  test_tracker_3v3_default_priority_assumptions();
+  test_tracker_3v3_dual_targets();
+  test_tracker_3v3_priority_switch();
+  test_tracker_3v3_same_priority_hysteresis();
+  test_tracker_3v3_crossing();
+  test_tracker_3v3_occlusion_recovery();
+  test_tracker_3v3_reselect_after_loss();
+  test_tracker_3v3_unknown_fallback();
+  test_tracker_3v3_dt_reset();
+  test_tracker_1v1_single_target();
+  test_tracker_priority_config_override();
 
   if (failures == 0) {
     std::printf("=== unit_test PASS ===\n");
