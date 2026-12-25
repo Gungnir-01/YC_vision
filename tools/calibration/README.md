@@ -27,13 +27,7 @@ python3 tools/calibration/calibrate_camera.py \
 生成的 `calibration.yaml` 末尾有可直接复制到 `configs/*.yaml` 的 `transform` 两行。
 标定板、拍摄姿态、对焦约束与 2/3/5 m 复测步骤都以完整文档为准。
 
-WSL 本地窗口不可见时，可用浏览器实时预览采图：
-
-```bash
-python3 tools/calibration/live_capture.py --out data/calibration/images
-# 然后在 Windows 启动 tools/wsl_camera_bridge/win_camera_feed.py --port 5720
-# 浏览器打开 http://127.0.0.1:8765/ （先关闭 MVS 客户端）
-```
+采图时相机直连上位机（NUC 原生 Ubuntu），`camera_snapshot_test` 直接通过本机 MVS SDK 取图。
 
 ## 脚本
 
@@ -42,4 +36,3 @@ python3 tools/calibration/live_capture.py --out data/calibration/images
 - `calibrate_camera.py`：支持 ChArUco（推荐）和棋盘格；输出 RMS、单张误差、板面倾角、
   YAML 数组与调试叠加图。K/D 对板子的整体打印缩放不敏感；`--square-size-mm` 只影响
   板位姿平移的单位。
-- `live_capture.py`：通过 WinBridge 提供浏览器实时预览与采图，适合 WSL 本地窗口不可见时。

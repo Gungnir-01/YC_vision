@@ -190,7 +190,8 @@ void HikrobotCamera::open_device()
 
   if (device_list.nDeviceNum == 0) {
     throw std::runtime_error(
-      "[Hikrobot] 未发现 USB3 相机。检查 USB3 线、供电、udev/权限；WSL 还需要 usbipd 转发。");
+      "[Hikrobot] 未发现 USB3 相机。检查 USB3 线、供电、udev/权限；"
+      "确认相机直连上位机 USB3 口且未被 MVS 客户端占用。");
   }
 
   tools::logger()->info("[Hikrobot] found {} USB device(s)", device_list.nDeviceNum);

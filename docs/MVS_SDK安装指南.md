@@ -10,7 +10,7 @@
 
 | 项目 | 建议 |
 |---|---|
-| 操作系统 | **NUC 原生 Ubuntu 22.04 / 24.04** 最稳；当前开发机是 WSL Ubuntu 24.04（MVS 5.1.1 已安装，但 usbipd 直连 U3V 失败，见 [WSL 相机桥接](<WSL相机桥接.md>)） |
+| 操作系统 | **比赛上位机 NUC 原生 Ubuntu 22.04 / 24.04** 最稳，相机直接插上位机 USB3 口；当前开发机是 WSL Ubuntu 24.04（MVS 5.1.1 已安装，仅用于编译/Mock/离线验证，不接相机） |
 | SDK 大版本 | 官网当前 **MVS Linux 5.x**（例如 MVS V5.1.1 / Build 2026 年；下载页会持续更新） |
 | 最低可用 | **MVS 4.6.1 及以上**；本项目代码已用 **MVS 4.1.2.2** 的头文件/库编译通过，说明所用 API 在 4.1.2.2 已存在 |
 | 不建议 | 2.x / 3.x 老版本；Ubuntu 26.04 上强行装旧包；只装 Runtime 不装完整 MVS |
@@ -26,25 +26,25 @@
 
 ---
 
-> 没有 NUC、只有一台笔记本 + VMware 的情况，见 [VM 相机开发环境](VM相机开发环境.md)。
+> 已有比赛上位机（NUC）时，相机直接接上位机；暂时没有上位机、只有笔记本 + VMware 的情况，可把 VM 作为临时方案，见 [VM 相机开发环境](VM相机开发环境.md)。
 
 ## 2. 推荐安装位置
 
 ### 2.1 首选：NUC 原生 Ubuntu
 
-真实取图、曝光确认、标定、动态/实弹测试都在 NUC 上做。
+真实取图、曝光确认、标定、动态/实弹测试都在比赛上位机（NUC）上做。
 
 原因：
 
 - 相机是 USB3 Vision，带宽 1440×1080 BayerRG8 @120 fps ≈ 187 MB/s，@200 fps ≈ 311 MB/s；
-- WSL 的 USB/IP 转发带宽和延迟不稳定，不适合做精度测试；本机实测 U3V 相机甚至无法在 WSL 内 `OpenDevice`（`0x80000301`）；
+- 相机采集/标定需要稳定的 USB3 直连，开发机 WSL 不接相机，也不把 WSL/VM 的取图结果当作实车精度依据；
 - NUC 原生 Ubuntu 直接插 USB3 口，MVS 驱动/udev 支持最好。
 
-### 2.2 开发机 WSL：编译验证 + winbridge 联调
+### 2.2 开发机 WSL：仅编译、Mock 与离线验证
 
-当前开发机是 WSL Ubuntu 24.04，MVS 5.1.1（SDK 4.9.0.3）已安装，可参与编译；Windows 原生 MVS 已实测 120 fps。**WSL 内通过 usbipd 直连 U3V 相机会在 `MV_CC_OpenDevice` 处超时**，联调请用 [WSL 相机桥接](<WSL相机桥接.md>)（`winbridge`）。**不要把 WSL 的取图结果当作实车精度依据**。
+当前开发机是 WSL Ubuntu 24.04，MVS 5.1.1（SDK 4.9.0.3）已安装，仅用于编译验证；开发机 WSL 不用于相机采集，相机取图、标定与联调统一在比赛上位机（NUC 原生 Ubuntu）直连完成。
 
-如果开发机只是写代码/跑 Mock/离线视频，**完全不需要装 MVS SDK**；跑 `winbridge` 只需要 Windows 侧 MVS。
+如果开发机只是写代码/跑 Mock/离线视频，**完全不需要装 MVS SDK**。
 
 ---
 
@@ -125,7 +125,7 @@ export MVCAM_COMMON_RUNENV=/opt/MVS/lib/64
 lsusb | grep -iE '2bdf|hikrobot|hikvision'
 ```
 
-没有设备：检查 USB3 线/供电/端口；WSL 需要 `usbipd` 转发。
+没有设备：检查 USB3 线/供电/端口，确认相机直接接在比赛上位机的 USB3 口（不要接 USB2 Hub）；确认当前用户在 `video`/`plugdev` 组且没有其他程序占用相机。开发机 WSL 不用于相机采集。
 
 ### 3.6 编译本仓库
 
@@ -190,38 +190,11 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DMVS_SDK_ROOT=/opt/MVS
 cmake --build build -j"$(nproc)"
 ```
 
-没有相机或相机未接入 WSL 时运行 `sentry_hik.yaml` 会报 `MV_CC_EnumDevices` 失败，这是**预期**，不影响编译验证；本机 WSL 联调请用 `configs/*_winbridge.yaml`。
+开发机 WSL 不接相机，运行 `sentry_hik.yaml` 会报 `MV_CC_EnumDevices` 失败，这是**预期**，不影响编译验证；需要验证真实相机时，到比赛上位机直连相机运行。
 
-### 4.2 WSL 直连 USB3 相机（本机实测失败；改用 winbridge）
+### 4.2 相机采集与标定不在 WSL 进行
 
-> **实测结论（2026-12-19，MV-CS016-10UC + usbipd-win 5.3.0 + WSL2 Ubuntu 24.04）**：
-> usbipd 能绑定/attach，`lsusb` 能看到 `2bdf:0001`，MVS 也能枚举；但 `MV_CC_OpenDevice` 在 U3V 引导命令的 24 字节 bulk OUT 处超时，返回 `0x80000301`（`MV_E_USB_WRITE`）。同一台相机在 Windows 原生 MVS 下正常 120 fps。attach 后再 detach，Windows MVS 也会暂时打不开，需要物理重插相机才能恢复。
->
-> 失败原因与可用替代方案见 [WSL 相机桥接](<WSL相机桥接.md>)；WSL 联调请使用 `configs/*_winbridge.yaml` + `tools/wsl_camera_bridge/win_camera_feed.py`，不要把正式链路建立在 usbipd U3V 上。
-
-如需复现/排查，Windows 管理员 PowerShell：
-
-```powershell
-usbipd list
-usbipd bind --busid <相机的BUSID> --force   # USBPcap 警告时按提示加 --force
-usbipd attach --wsl --busid <相机的BUSID>
-```
-
-WSL 内：
-
-```bash
-lsusb               # 应看到 Hikrobot / 2bdf
-./build/camera_record_test configs/sentry_hik.yaml data/quick.avi 120 60   # 本机会报 0x80000301
-```
-
-测试后恢复 Windows：
-
-```powershell
-usbipd detach --busid <相机的BUSID>
-# 若 MVS 仍报 0x80000301：物理拔插相机或换 USB3 口
-```
-
-> 真实精度/实时性测试仍回 NUC 原生 Ubuntu；WSL 侧用 winbridge 只做联调与录数据。
+相机取图、曝光/像素格式确认、内参标定和实车联调统一在比赛上位机（NUC 原生 Ubuntu）上完成：相机直接插上位机 USB3 口，按第 3 节安装 MVS 后运行相机测试即可。开发机 WSL 只承担编译验证、Mock、离线视频与算法调试，不再作为相机采集环境，也不要把 WSL/VM 的取图结果当作精度/实时性依据。
 
 ---
 
@@ -248,7 +221,7 @@ usbipd detach --busid <相机的BUSID>
 | 现象 | 排查 |
 |---|---|
 | CMake 打印 `MVS not found` | 确认 `/opt/MVS/include/MvCameraControl.h` 存在；用 `-DMVS_SDK_ROOT=/opt/MVS` 重新 configure |
-| `MV_CC_EnumDevices` 失败（负数错误码） | USB3 线/供电/USB3 口；`lsusb`；WSL 用 usbipd；MVS 客户端是否占用；`LD_LIBRARY_PATH` 是否包含 `/opt/MVS/lib/64` |
+| `MV_CC_EnumDevices` 失败（负数错误码） | USB3 线/供电/USB3 口；`lsusb`；相机是否直连比赛上位机（开发机 WSL 不接相机）；MVS 客户端是否占用；`LD_LIBRARY_PATH` 是否包含 `/opt/MVS/lib/64` |
 | `MV_CC_OpenDevice` 失败 | 关闭 MVS 客户端；检查权限/udev；换 USB3 口 |
 | 能预览但程序取流失败 | 程序启动前关闭 MVS 客户端；确认 `camera.hikrobot.pixel_format: BayerRG8` |
 | 图像颜色红蓝反了 | 检查 Bayer 模式/白平衡；本代码按 `PixelType_Gvsp_BayerRG8` 转 BGR |
@@ -287,4 +260,4 @@ NUC 原生 Ubuntu 22.04/24.04
   → 标定内参/外参
 ```
 
-开发机则可以继续 **Mock + 离线视频** 打磨传统视觉，不强制安装 MVS。
+开发机 WSL 仅用于编译验证、**Mock + 离线视频** 打磨传统视觉，不用于相机采集，也不强制安装 MVS。

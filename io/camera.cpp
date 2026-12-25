@@ -7,7 +7,6 @@
 #include "io/hikrobot_camera.hpp"
 #include "io/mock_camera.hpp"
 #include "io/usb_camera.hpp"
-#include "io/winbridge_camera.hpp"
 #include "tools/logger.hpp"
 #include "tools/yaml.hpp"
 
@@ -30,8 +29,6 @@ Camera::Camera(const std::string & config_path)
     camera_ = std::make_unique<UsbCamera>(config_path);
   } else if (name == "hikrobot") {
     camera_ = std::make_unique<HikrobotCamera>(config_path);
-  } else if (name == "winbridge") {
-    camera_ = std::make_unique<WinBridgeCamera>(config_path);
   } else if (name == "mindvision") {
     throw std::runtime_error(
       "mindvision 相机尚未集成：请安装迈德威视 SDK 后实现 io/mindvision_camera 并接入工厂。");

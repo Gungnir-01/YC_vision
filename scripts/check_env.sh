@@ -103,7 +103,7 @@ if [ "${MVS_FOUND}" -eq 0 ]; then
   info "未检测到海康 MVS SDK（可选；哨兵 MV-CS016-10UC 需要，安装后 -DMVS_SDK_ROOT=/opt/MVS）"
 else
   if command -v lsusb >/dev/null 2>&1; then
-    lsusb 2>/dev/null | grep -i -E '2bdf|hikrobot|hikvision' >/dev/null 2>&1 && info "检测到海康 USB 相机" || info "lsusb 未发现海康 USB 相机（检查 USB3/供电/usbipd）"
+    lsusb 2>/dev/null | grep -i -E '2bdf|hikrobot|hikvision' >/dev/null 2>&1 && info "检测到海康 USB 相机" || info "lsusb 未发现海康 USB 相机（检查 USB3 线/供电/权限；确认相机直连上位机）"
   fi
 fi
 
