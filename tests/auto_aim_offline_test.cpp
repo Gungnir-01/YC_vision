@@ -11,7 +11,11 @@
 //   - 输出指标：检出率、solved 数、跟踪率、control/fire 次数、平均重投影/距离。
 //
 // 用法：
-//   ./build/auto_aim_offline_test <config> <video> [max_frames] [--display]
+//   ./build/auto_aim_offline_test <config> <video> [max_frames] [--display] [--rotate-180]
+//
+// --rotate-180：把视频帧翻转 180° 后再处理，用于回放相机倒置时直接录下的未旋转
+//   原始视频；config 的 transform 内参应填旋转后正立画面的值。camera_record_test
+//   录下的视频已经过 rotate_180，回放时不要加此参数（否则会翻两次）。
 #include <opencv2/opencv.hpp>
 
 #include <algorithm>
@@ -27,26 +31,40 @@
 #include "tasks/auto_aim/solver.hpp"
 #include "tasks/auto_aim/tracker.hpp"
 #include "tasks/auto_aim/transform.hpp"
+#include "tools/camera_orientation.hpp"
 #include "tools/logger.hpp"
+#include "tools/runtime.hpp"
 
 int main(int argc, char ** argv)
 {
   if (argc < 3) {
     std::printf(
-      "用法: %s <config.yaml> <video> [max_frames] [--display]\n", argv[0]);
+      "用法: %s <config.yaml> <video> [max_frames] [--display] [--rotate-180]\n", argv[0]);
     return 1;
   }
 
   const std::string config_path = argv[1];
   const std::string video_path = argv[2];
-  int max_frames = (argc > 3) ? std::atoi(argv[3]) : 300;
-  if (max_frames <= 0) max_frames = 300;
-  const bool display =
-    (argc > 4 && std::string(argv[4]) == "--display") && std::getenv("DISPLAY") != nullptr;
+  int max_frames = 300;
+  bool display_arg = false;
+  bool rotate_180 = false;
+  for (int i = 3; i < argc; ++i) {
+    const std::string flag = argv[i];
+    if (flag == "--display") {
+      display_arg = true;
+    } else if (flag == "--rotate-180") {
+      rotate_180 = true;
+    } else {
+      const int value = std::atoi(flag.c_str());
+      if (value > 0) max_frames = value;
+    }
+  }
+  const bool display = display_arg && std::getenv("DISPLAY") != nullptr;
 
   tools::logger()->set_level(tools::LogLevel::warn);
 
   try {
+    tools::apply_runtime_config(tools::load(config_path));
     auto_aim::Transform transform(config_path);
     transform.set_gimbal_angles(0.0, 0.0);
 
@@ -63,9 +81,9 @@ int main(int argc, char ** argv)
 
     const int total = static_cast<int>(capture.get(cv::CAP_PROP_FRAME_COUNT));
     std::printf(
-      "video=%s resolution=%dx%d total_frames=%d\n", video_path.c_str(),
+      "video=%s resolution=%dx%d total_frames=%d rotate_180=%d\n", video_path.c_str(),
       static_cast<int>(capture.get(cv::CAP_PROP_FRAME_WIDTH)),
-      static_cast<int>(capture.get(cv::CAP_PROP_FRAME_HEIGHT)), total);
+      static_cast<int>(capture.get(cv::CAP_PROP_FRAME_HEIGHT)), total, rotate_180 ? 1 : 0);
 
     io::GimbalState state;
     state.mode = io::GimbalMode::AUTO_AIM;
@@ -85,6 +103,7 @@ int main(int argc, char ** argv)
     auto last_frame_time = std::chrono::steady_clock::now();
     cv::Mat img;
     while (frames < max_frames && capture.read(img)) {
+      if (rotate_180) tools::rotate_image_180(img);
       const auto timestamp = std::chrono::steady_clock::now();
       const double frame_dt = std::chrono::duration<double>(timestamp - last_frame_time).count();
       last_frame_time = timestamp;

@@ -7,6 +7,7 @@
 #include "io/hikrobot_camera.hpp"
 #include "io/mock_camera.hpp"
 #include "io/usb_camera.hpp"
+#include "tools/camera_orientation.hpp"
 #include "tools/logger.hpp"
 #include "tools/yaml.hpp"
 
@@ -22,6 +23,14 @@ Camera::Camera(const std::string & config_path)
   const auto yaml = tools::load(config_path);
   const auto camera = yaml["camera"];
   const std::string name = tools::read<std::string>(camera, "name", "mock");
+  // 相机倒置安装时置 true：所有后端（含 Mock）的原始帧都在采集线程统一旋转 180°，
+  // 保证主循环、显示、录像、采图拿到同一套正立画面（也是 transform 内参对应的画面）。
+  rotate_180_ = tools::read<bool>(camera, "rotate_180", false);
+  // 分辨率用于首帧校验：rotate_180 的主点镜像 (W-1-cx, H-1-cy) 和标定内参都绑定
+  // 标定分辨率，实际帧尺寸不一致时必须告警，否则 PnP 会静默偏。
+  const auto backend = camera[name];
+  expected_width_ = tools::read<int>(backend, "width", 0);
+  expected_height_ = tools::read<int>(backend, "height", 0);
 
   if (name == "mock") {
     camera_ = std::make_unique<MockCamera>(config_path);
@@ -38,6 +47,11 @@ Camera::Camera(const std::string & config_path)
 
   thread_ = std::thread(&Camera::capture_loop, this);
   tools::logger()->info("[Camera] backend '{}' started", name);
+  if (rotate_180_) {
+    tools::logger()->info(
+      "[Camera] camera.rotate_180=true: raw frames are rotated 180° before detection/display/"
+      "recording (transform intrinsics must match the rotated upright image)");
+  }
 }
 
 Camera::~Camera()
@@ -58,6 +72,20 @@ void Camera::capture_loop()
 
     if (camera_->read(img, timestamp)) {
       failures = 0;
+      // 首帧尺寸与配置分辨率不一致时只告警一次：标定内参和 rotate_180 主点镜像都按
+      // 配置分辨率计算，改 ROI/分辨率后必须重标。
+      if (!frame_size_warned_ && expected_width_ > 0 && expected_height_ > 0 &&
+          (img.cols != expected_width_ || img.rows != expected_height_)) {
+        frame_size_warned_ = true;
+        tools::logger()->warn(
+          "[Camera] frame size {}x{} differs from configured {}x{}; transform intrinsics and "
+          "rotate_180 principal-point mirror assume the configured resolution, PnP may be biased",
+          img.cols, img.rows, expected_width_, expected_height_);
+      }
+      // 相机倒置安装：在入队前翻转，后续主循环/录像/采图/显示都只看到正立画面。
+      // 这里用软件翻转而不是相机硬件 ReverseX/ReverseY：BayerRG8 下硬件翻转可能
+      // 改变 Bayer 相位，导致 R/B 通道互换，软件翻转在 Bayer→BGR 之后更可控。
+      if (rotate_180_) tools::rotate_image_180(img);
       queue_.push(Frame{img, timestamp});
       continue;
     }

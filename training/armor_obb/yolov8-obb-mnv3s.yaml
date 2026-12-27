@@ -1,0 +1,77 @@
+# =============================================================================
+# YOLOv8-OBB with a torchvision MobileNetV3-Small backbone
+# RoboMaster sentry armor detector, trained off-NUC, deployed with OpenVINO.
+#
+#   * Fixed class order (see dataset.example.yaml / mnv3_backbone.py):
+#       0 blue_small, 1 blue_big, 2 red_small, 3 red_big
+#   * Input target: 960x960 RGB, 0..1, letterbox pad 114 (Ultralytics default)
+#   * Backbone: MNV3SBackbone -> [P3/8 (64ch), P4/16 (128ch), P5/32 (256ch)]
+#   * Neck/head: standard YOLOv8-OBB "n" neck + OBB head (nc=4, ne=1 angle)
+#   * Output: [1, 4 + nc + 1, 18900] = [1, 9, 18900] at 960, raw OBB, no NMS:
+#       cx, cy, w, h (pixels in the 960x960 letterboxed image),
+#       4 sigmoid class scores (class order above),
+#       angle (radians, canonical range [-pi/4, 3pi/4))
+#
+# The backbone YAML argument is `weights`: "none" for offline/from-scratch
+# runs.  Use `train.py --backbone-weights imagenet` (or a local .pth path) to
+# initialise the MobileNetV3-Small features from ImageNet weights; train.py
+# injects those weights after the model is built, so this YAML stays portable.
+#
+# The custom class MNV3SBackbone must be registered before Ultralytics parses
+# this YAML (see mnv3_backbone.register_mnv3_modules(); train.py, validate.py,
+# export_onnx.py and smoke_test.py all do this automatically).
+#
+# Neck scaling: we use the standard YOLOv8-OBB "n" neck width/depth directly
+# (equivalent to scales.n = [0.33, 0.25, 1024]), written out as depth_multiple /
+# width_multiple so the YAML does not depend on a filename scale suffix.
+# The backbone always emits 64/128/256 channels, which is exactly what
+# YOLOv8-OBB n expects (base channels 256/512/1024 * width 0.25 -> 64/128/256).
+# The depth factor (0.33) keeps the C2f neck lightweight.  Do not raise width:
+# the neck widths would no longer match the fixed 64/128/256 projections.
+# =============================================================================
+
+nc: 4
+depth_multiple: 0.33
+width_multiple: 0.25
+
+# Documented for humans/tools; Ultralytics derives model.names from the
+# dataset YAML at train/val time and export_onnx.py writes the canonical order
+# into the ONNX metadata + manifest.
+names:
+  0: blue_small
+  1: blue_big
+  2: red_small
+  3: red_big
+
+backbone:
+  # [from, repeats, module, args]
+  # 0: MobileNetV3-Small features (taps features.3/8/12 -> strides 8/16/32)
+  #    + 1x1 adapters 24->64, 48->128, 576->256.
+  #    args: [[P3_ch, P4_ch, P5_ch], weights, freeze_backbone]
+  - [-1, 1, MNV3SBackbone, [[64, 128, 256], "none", false]]
+  # Index layers split the [P3, P4, P5] list into ordinary single-tensor
+  # outputs that the standard neck can reference by layer index.
+  - [0, 1, Index, [64, 0]]    # 1: P3/8
+  - [0, 1, Index, [128, 1]]   # 2: P4/16
+  - [0, 1, Index, [256, 2]]   # 3: P5/32
+
+head:
+  # Standard YOLOv8-OBB P3/P4/P5 FPN + PAN neck (unchanged from yolov8-obb.yaml)
+  - [-1, 1, nn.Upsample, [None, 2, "nearest"]]   # 4
+  - [[-1, 2], 1, Concat, [1]]                    # 5: cat backbone P4
+  - [-1, 3, C2f, [512]]                          # 6
+
+  - [-1, 1, nn.Upsample, [None, 2, "nearest"]]   # 7
+  - [[-1, 1], 1, Concat, [1]]                    # 8: cat backbone P3
+  - [-1, 3, C2f, [256]]                          # 9: (P3/8-small, 64ch)
+
+  - [-1, 1, Conv, [256, 3, 2]]                   # 10
+  - [[-1, 6], 1, Concat, [1]]                    # 11: cat head P4
+  - [-1, 3, C2f, [512]]                          # 12: (P4/16-medium, 128ch)
+
+  - [-1, 1, Conv, [512, 3, 2]]                   # 13
+  - [[-1, 3], 1, Concat, [1]]                    # 14: cat head P5
+  - [-1, 3, C2f, [1024]]                         # 15: (P5/32-large, 256ch)
+
+  # OBB head: [nc, ne=1 angle], parse_model appends reg_max/end2end/ch.
+  - [[9, 12, 15], 1, OBB, [nc, 1]]               # 16: OBB(P3, P4, P5)

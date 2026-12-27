@@ -346,6 +346,21 @@ flags 映射：
    **换场地/灯光/曝光后必须重新标定阈值；该 20 不是通用值。**
 4. 以上曝光/增益/阈值均属场地特定参数，建议只在测试副本里改；`configs/sentry_hik.yaml`
    的默认值（120 fps、2000 µs、0 dB、`threshold: 150`）留给常规场地使用。
+5. **相机倒置 + 新相机重标（2026-12-27）**：实车已更换新相机 **DB3862068**，旧相机
+   DB0159599 的 2026-12-22 标定不再适用。配置已设 `camera.rotate_180: true`、
+   `serial_number: DB3862068`；`transform` 的 `camera_matrix`/`distort_coeffs` 是
+   **在新相机倒置 + 旋转后正立画面下直接重新标定**的（`data/calibration/calibration_fixk3.yaml`，
+   50/60 张有效，固定 k3=0，RMS 0.2982 px，最大倾角 46.4°）：
+   `fx=1829.34, fy=1814.46, cx=756.68, cy=481.72`，`k1=-0.05337, k2=0.15314,
+   p1=-0.00531, p2=-0.00120`。首次启动务必看日志
+   `[Camera] camera.rotate_180=true ...` 与 `--display` 画面是否正立、灯条红蓝是否正确；
+   本地 `sentry_test.yaml` 若从旧备份复制，要同步 `rotate_180: true`、`serial_number` 和上面的新 K/D，
+   不要混用 `logs/` 或 `yc_live_bench/live.yaml` 等旧相机/旧正装配置（旧内参会让 yaw/pitch 明显偏
+   且重投影几乎不变，很难从数字上发现）。
+   - 用 `scripts/gimbal_track_test.sh` 的浏览器预览时，`preview_serial` 会链接
+     `build/io/libio.a`；相机翻转改动后必须重编（脚本现已比较静态库 mtime，必要时自动重编，
+     也可 `--rebuild` 强制），否则旧二进制不翻转画面，会与新的旋转后内参错配。
+   - 详见 README「相机倒置安装（`camera.rotate_180`）」；离线回放与标定口径见该节。
 
 **停止与恢复**：
 

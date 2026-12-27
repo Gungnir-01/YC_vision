@@ -20,6 +20,8 @@ message(STATUS "  c++ standard  : ${CMAKE_CXX_STANDARD}")
 message(STATUS "  build type    : ${CMAKE_BUILD_TYPE}")
 message(STATUS "==============================================================")
 
+option(YC_WITH_OPENVINO "启用 OpenVINO YOLO 检测后端（需要 OpenVINO runtime）" OFF)
+
 # ---------- 编译器版本检查：C++17 + std::filesystem ----------
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
   if(CMAKE_CXX_COMPILER_VERSION VERSION_LESS 9.0)
@@ -37,6 +39,13 @@ if(OpenCV_VERSION VERSION_LESS "4.5")
   message(FATAL_ERROR "需要 OpenCV >= 4.5，当前 ${OpenCV_VERSION}")
 endif()
 message(STATUS "OpenCV version: ${OpenCV_VERSION}")
+
+if(YC_WITH_OPENVINO)
+  find_package(OpenVINO REQUIRED)
+  message(STATUS "OpenVINO YOLO backend: enabled")
+else()
+  message(STATUS "OpenVINO YOLO backend: disabled (pass -DYC_WITH_OPENVINO=ON to enable)")
+endif()
 
 find_package(Threads REQUIRED)
 
@@ -86,9 +95,19 @@ target_link_libraries(pipeline_test PRIVATE auto_aim io tools ${OpenCV_LIBS} Thr
 target_compile_definitions(pipeline_test PRIVATE YC_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 yc_enable_warnings(pipeline_test)
 
+# 相机倒置（rotate_180）端到端回归：Mock 倒置原始帧 -> Camera 翻转 -> 检测/PnP
+add_executable(camera_rotate_180_test tests/camera_rotate_180_test.cpp)
+target_link_libraries(camera_rotate_180_test PRIVATE auto_aim io tools ${OpenCV_LIBS} Threads::Threads)
+target_compile_definitions(camera_rotate_180_test PRIVATE YC_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+yc_enable_warnings(camera_rotate_180_test)
+
 add_executable(detector_video_test tests/detector_video_test.cpp)
 target_link_libraries(detector_video_test PRIVATE auto_aim tools ${OpenCV_LIBS} Threads::Threads)
 yc_enable_warnings(detector_video_test)
+
+add_executable(yolo_obb_test tests/yolo_obb_test.cpp)
+target_link_libraries(yolo_obb_test PRIVATE auto_aim tools ${OpenCV_LIBS} Threads::Threads)
+yc_enable_warnings(yolo_obb_test)
 
 add_executable(wdu_sentry_link_test tests/wdu_sentry_link_test.cpp)
 target_link_libraries(wdu_sentry_link_test PRIVATE io tools ${OpenCV_LIBS} Threads::Threads)
@@ -96,15 +115,19 @@ yc_enable_warnings(wdu_sentry_link_test)
 
 add_test(NAME unit_test COMMAND unit_test)
 add_test(NAME pipeline_test COMMAND pipeline_test)
+add_test(NAME camera_rotate_180_test COMMAND camera_rotate_180_test)
 add_test(NAME infantry_mock COMMAND infantry_main configs/infantry.yaml --frames=300 --log-level=warn)
 add_test(NAME sentry_mock COMMAND sentry_main configs/sentry.yaml --frames=300 --log-level=warn)
 add_test(NAME wdu_sentry_link_test COMMAND wdu_sentry_link_test)
+add_test(NAME yolo_obb_test COMMAND yolo_obb_test)
 
 set_tests_properties(unit_test PROPERTIES WORKING_DIRECTORY ${PROJECT_SOURCE_DIR} TIMEOUT 60)
 set_tests_properties(pipeline_test PROPERTIES WORKING_DIRECTORY ${PROJECT_SOURCE_DIR} TIMEOUT 60)
+set_tests_properties(camera_rotate_180_test PROPERTIES WORKING_DIRECTORY ${PROJECT_SOURCE_DIR} TIMEOUT 60)
 set_tests_properties(infantry_mock PROPERTIES WORKING_DIRECTORY ${PROJECT_SOURCE_DIR} TIMEOUT 60)
 set_tests_properties(sentry_mock PROPERTIES WORKING_DIRECTORY ${PROJECT_SOURCE_DIR} TIMEOUT 60)
 set_tests_properties(wdu_sentry_link_test PROPERTIES WORKING_DIRECTORY ${PROJECT_SOURCE_DIR} TIMEOUT 30)
+set_tests_properties(yolo_obb_test PROPERTIES WORKING_DIRECTORY ${PROJECT_SOURCE_DIR} TIMEOUT 30)
 
 add_executable(auto_aim_offline_test tests/auto_aim_offline_test.cpp)
 target_link_libraries(auto_aim_offline_test PRIVATE aim_view auto_aim io tools ${OpenCV_LIBS} Threads::Threads)

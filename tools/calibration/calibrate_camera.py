@@ -63,6 +63,16 @@ def parse_args() -> argparse.Namespace:
         help="固定 k3=0（少估一个高阶畸变参数；与默认模型比较后再决定）",
     )
     parser.add_argument("--debug-dir", default="", help="输出角点检测可视化图的目录（可选）")
+    parser.add_argument(
+        "--input-inverted",
+        action="store_true",
+        help=(
+            "标定图是相机倒置安装时直接保存的原始（未旋转）画面时使用："
+            "输出 K/D 会换算为旋转 180° 后的正立画面口径（主点镜像、p1/p2 取反），"
+            "可直接写入 camera.rotate_180: true 的配置（仅支持标准/有理模型 <= 8 个系数）。"
+            "camera_snapshot_test 在 rotate_180=true 时保存的已是正立画面，不需要此参数"
+        ),
+    )
     return parser.parse_args()
 
 
@@ -425,6 +435,30 @@ def main() -> int:
     if len(np.asarray(dist_coeffs).reshape(-1)) != 5:
         warnings.append("畸变系数不是预期的 5 个，检查 OpenCV 版本和标定参数。")
 
+    # 以下换算只影响最终输出（result_lines 与末尾打印），不影响上面的 RMS/警告：
+    # 标定图和内参始终先在“输入图片坐标系”下评估。
+    # 若输入图是倒置相机的原始画面，配置里的 transform 需要的是旋转 180° 后正立画面的
+    # K/D，因此把主点镜像到 (W-1-cx, H-1-cy)、切向 p1/p2 取反；其余参数不变。
+    if args.input_inverted:
+        dist_flat = np.asarray(dist_coeffs, dtype=np.float64).reshape(-1).copy()
+        if dist_flat.size > 8:
+            print(
+                "错误：--input-inverted 只支持标准/有理畸变模型（<= 8 个系数）；"
+                "12/14 系数（tilt/thin-prism）需额外换算，当前拒绝静默输出。",
+                file=sys.stderr,
+            )
+            return 1
+        image_w, image_h = image_size_for_calib
+        camera_matrix = camera_matrix.copy()
+        camera_matrix[0, 2] = (image_w - 1) - float(camera_matrix[0, 2])
+        camera_matrix[1, 2] = (image_h - 1) - float(camera_matrix[1, 2])
+        if dist_flat.size >= 4:
+            dist_flat[2] = -dist_flat[2]
+            dist_flat[3] = -dist_flat[3]
+        dist_coeffs = dist_flat.reshape(1, -1)
+        fx, fy = float(camera_matrix[0, 0]), float(camera_matrix[1, 1])
+        cx, cy = float(camera_matrix[0, 2]), float(camera_matrix[1, 2])
+
     distortion_order = "k1,k2,p1,p2,k3"
     if args.fix_k3:
         distortion_order += "（k3 固定为 0）"
@@ -465,6 +499,11 @@ def main() -> int:
             result_lines.append(f"#   {name}: {reason}")
     result_lines.append("# board:")
     result_lines.extend(f"#   {line}" for line in board_desc)
+    if args.input_inverted:
+        result_lines.append(
+            "# note: K/D converted for the 180-degree rotated upright image "
+            "(use with camera.rotate_180: true)"
+        )
     result_lines.append("image_size: [" + ", ".join(str(v) for v in image_size_for_calib) + "]")
     result_lines.append(f"rms_px: {rms:.6f}")
     result_lines.append("camera_matrix: " + array_line(camera_matrix.reshape(-1)))
@@ -482,6 +521,8 @@ def main() -> int:
     print()
     print(f"标定完成：{len(views)}/{len(paths)} 张有效，分辨率 {image_size_for_calib[0]}x{image_size_for_calib[1]}")
     print(f"总体重投影 RMS: {rms:.4f} px（目标 <= 0.3 px）")
+    if args.input_inverted:
+        print("已按 --input-inverted 把输出换算到旋转 180° 后的正立画面（camera.rotate_180: true）")
     print(f"fx={fx:.3f}, fy={fy:.3f}, cx={cx:.3f}, cy={cy:.3f}")
     print("畸变: " + ", ".join(f"{float(v):.6g}" for v in np.asarray(dist_coeffs).reshape(-1)))
     print(

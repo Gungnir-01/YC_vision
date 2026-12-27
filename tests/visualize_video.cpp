@@ -1,7 +1,11 @@
 // tests/visualize_video.cpp — 把检测/PnP/跟踪/瞄准过程输出成浏览器可视化页面
 //
 // 用法：
-//   ./build/visualize_video <config> <video> [max_frames] [--out <dir>] [--video <out.mp4>] [--display]
+//   ./build/visualize_video <config> <video> [max_frames] [--out <dir>] [--video <out.mp4>]
+//       [--display] [--rotate-180]
+//
+// --rotate-180：把视频帧翻转 180° 后再处理/输出，用于回放相机倒置时直接录下的
+//   未旋转原始视频；camera_record_test 录制的视频已经过 rotate_180，回放时不要加。
 //
 // 输出目录默认 visualization/<视频名>_<时间戳>/
 //   frames/frame_00000.jpg  ... 每帧原图 + 灯条/候选装甲板/最终装甲板/二值图
@@ -36,6 +40,7 @@
 #include "tasks/auto_aim/solver.hpp"
 #include "tasks/auto_aim/tracker.hpp"
 #include "tasks/auto_aim/transform.hpp"
+#include "tools/camera_orientation.hpp"
 #include "tools/logger.hpp"
 
 namespace
@@ -85,7 +90,8 @@ int main(int argc, char ** argv)
 {
   if (argc < 3) {
     std::printf(
-      "用法: %s <config.yaml> <video> [max_frames] [--out <dir>] [--display]\n", argv[0]);
+      "用法: %s <config.yaml> <video> [max_frames] [--out <dir>] [--video <out.mp4>] "
+      "[--display] [--rotate-180]\n", argv[0]);
     return 1;
   }
 
@@ -93,6 +99,7 @@ int main(int argc, char ** argv)
   const std::string video_path = argv[2];
   int max_frames = 300;
   bool display = false;
+  bool rotate_180 = false;
   std::string output_dir;
   std::string video_out_path;
 
@@ -101,6 +108,9 @@ int main(int argc, char ** argv)
     if (arg == "--display") {
       display = true;
     } 
+    else if (arg == "--rotate-180") {
+      rotate_180 = true;
+    }
     else if (arg == "--out" && i + 1 < argc) {
       output_dir = argv[++i];
     } 
@@ -166,6 +176,7 @@ int main(int argc, char ** argv)
 
     cv::Mat img;
     while (!quit && frames_written < max_frames && capture.read(img)) {
+      if (rotate_180) tools::rotate_image_180(img);
       auto_aim::DetectionDebug debug;
       auto armors = detector.detect(img, &debug);
 

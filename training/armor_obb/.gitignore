@@ -1,0 +1,13 @@
+# Keep generated training artifacts out of git; only scripts/docs belong here.
+__pycache__/
+*.py[cod]
+runs/
+exports/
+*.pt
+*.pth
+*.onnx
+*.xml
+*.bin
+*.cache
+*.manifest.json
+smoke_summary.json

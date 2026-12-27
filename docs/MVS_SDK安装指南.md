@@ -165,7 +165,13 @@ mkdir -p data
 ```text
 [Hikrobot] opened model='MV-CS016-10UC' ...
 [Hikrobot] ... 1440x1080 format=BayerRG8 exposure=2000 us gain=0.0 dB fps=120.0
+[Camera] camera.rotate_180=true: raw frames are rotated 180° before detection/display/recording ...
 ```
+
+> 相机倒置安装时，配置里的 `camera.rotate_180: true` 会让 `camera_record_test` / `sentry_main`
+> 自动把画面翻正；MVS 客户端直接保存/录制的是原始倒置画面。回放 MVS 原始录像时离线工具加
+> `--rotate-180`，用 MVS 原始 PNG 做内参标定时 `calibrate_camera.py` 加 `--input-inverted`。
+> 详见 README「相机倒置安装（`camera.rotate_180`）」。
 
 确认图像颜色、曝光和 120 fps 稳定后，再改：
 

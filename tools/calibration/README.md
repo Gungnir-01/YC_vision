@@ -29,10 +29,35 @@ python3 tools/calibration/calibrate_camera.py \
 
 采图时相机直连上位机（NUC 原生 Ubuntu），`camera_snapshot_test` 直接通过本机 MVS SDK 取图。
 
+> **相机倒置安装（`camera.rotate_180: true`）**：`camera_snapshot_test` 保存的是旋转后的
+> 正立画面，标定结果可直接写入 `transform`，不要加 `--input-inverted`。若标定图是 MVS
+> 客户端等直接保存的原始倒置画面（未旋转），运行 `calibrate_camera.py` 时加
+> `--input-inverted`，脚本会把输出换算成正立画面口径（主点镜像、`p1/p2` 取反）。
+> 详见 [docs/相机内参标定.md](../../docs/相机内参标定.md) 和 README「相机倒置安装」。
+
+## 无显示器（SSH / VS Code 远程）浏览器采图
+
+没有 `DISPLAY`、又需要边看边保存时，用 `calibration_ui.py` 配合 `camera_snapshot_test --control-dir`：
+
+```bash
+# 终端 A：相机采集（控制文件在 --control-dir，预览帧率 10 fps）
+./build/camera_snapshot_test configs/sentry_test.yaml data/calibration/images newcam \
+  --control-dir data/calibration/ctl --preview-fps 10 --max 40
+# 终端 B：网页服务（VS Code Ports 转发 8766；若 8765 空闲也可用 8765）
+python3 tools/calibration/calibration_ui.py \
+  --control-dir data/calibration/ctl --images-dir data/calibration/images --port 8766
+```
+
+打开 `http://127.0.0.1:8766/`：实时画面 + 保存（空格/S）+ 撤销（U）+ 结束（Q）+ 上一张缩略图。
+保存的是全分辨率无损 PNG（`camera.rotate_180` 已应用），页面不裁切、不压缩保存结果。
+`--max` 到了会自动结束采集；也可以随时按 Q 提前结束。
+
 ## 脚本
 
 - `make_charuco_board.py`：按纸张、格数、格边长生成 600 dpi PNG + PDF；默认 9×7、27 mm、A4。
   默认用奇数行，避免 OpenCV 4.5 与 4.6+ 的偶数行 ChArUco 图案不兼容。
 - `calibrate_camera.py`：支持 ChArUco（推荐）和棋盘格；输出 RMS、单张误差、板面倾角、
   YAML 数组与调试叠加图。K/D 对板子的整体打印缩放不敏感；`--square-size-mm` 只影响
-  板位姿平移的单位。
+  板位姿平移的单位。`--input-inverted` 用于倒置相机原始图，把输出 K/D 换算为正立画面口径。
+- `calibration_ui.py`：无显示器时的浏览器采图界面（MJPEG 预览 + 保存/撤销/结束 + 最近一张
+  缩略图），配合 `camera_snapshot_test --control-dir` 使用；只依赖 Python 标准库。

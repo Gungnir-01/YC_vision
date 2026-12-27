@@ -98,6 +98,17 @@ void set_bool(void * handle, const char * key, bool value, bool required = false
   }
 }
 
+bool get_bool(void * handle, const char * key, bool fallback)
+{
+  bool value = fallback;
+  const int ret = MV_CC_GetBoolValue(handle, key, &value);
+  if (ret != MV_OK) {
+    tools::logger()->warn("[Hikrobot] get {} failed: {}", key, ret);
+    return fallback;
+  }
+  return value;
+}
+
 void set_float(void * handle, const char * key, double value, bool required = true)
 {
   const int ret = MV_CC_SetFloatValue(handle, key, static_cast<float>(value));
@@ -258,8 +269,21 @@ void HikrobotCamera::open_device()
     set_enum_string(handle_, "GainAuto", "Off", false);
     set_float(handle_, "Gain", gain_db_, false);             // 单位：dB
     set_enum_string(handle_, "BalanceWhiteAuto", "Off", false);
+    // 不要用相机硬件 ReverseX/ReverseY 做倒置补偿：BayerRG8 下硬件翻转可能改变
+    // Bayer 相位，导致 R/B 通道互换；相机倒置统一由 io::Camera 按 camera.rotate_180
+    // 做软件旋转（在 Bayer 转 BGR 之后进行，颜色和坐标都更可控）。
     set_bool(handle_, "ReverseX", false, false);
     set_bool(handle_, "ReverseY", false, false);
+    // 读回确认：若相机持久化保存过 ReverseX/Y=true 或写入失败，会与软件 rotate_180
+    // 叠加成“双翻转”，Bayer 相位/颜色也可能异常。这里读回并显式告警。
+    const bool hardware_reverse_x = get_bool(handle_, "ReverseX", false);
+    const bool hardware_reverse_y = get_bool(handle_, "ReverseY", false);
+    if (hardware_reverse_x || hardware_reverse_y) {
+      tools::logger()->warn(
+        "[Hikrobot] hardware ReverseX={} ReverseY={} still enabled; camera.rotate_180 is applied "
+        "in software, keep both false (hardware reverse may also swap Bayer R/B)",
+        hardware_reverse_x, hardware_reverse_y);
+    }
 
     // 限制帧率可以降低 USB3 带宽和 CPU；设不上时只告警，相机可能仍按最高帧率输出。
     set_bool(handle_, "AcquisitionFrameRateEnable", true, false);

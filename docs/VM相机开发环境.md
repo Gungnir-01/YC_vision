@@ -245,6 +245,10 @@ mkdir -p data
 # 或 configs/sentry_hik.yaml
 ```
 
+> 相机倒置安装（`camera.rotate_180: true`）时，`camera_record_test` 录下的视频已经翻正，
+> 回放不加 `--rotate-180`；若用 MVS 客户端直接录原始倒置视频，回放时给 `detector_video_test` /
+> `auto_aim_offline_test` 加 `--rotate-180`。详见 README「相机倒置安装（camera.rotate_180）」。
+
 如果 VM USB 直通不稳/丢帧，把 `configs/sentry_hik.yaml` 的 `fps` 降到 60，录制参数也用 60：
 
 ```bash
@@ -307,7 +311,7 @@ VM 里能直接看结果；也可以把 `data/` 拷回 WSL，用更强的开发�
 1. **改在比赛上位机上做**：已有 NUC 上位机时，直接用原生 Ubuntu + USB3 直连，避开虚拟化层，采集、标定和复测都在上位机上完成。
 2. **VirtualBox**：安装 Extension Pack，启用 USB 3.0 (xHCI)，添加 Hikrobot USB 过滤器；宿主机用户加入 `vboxusers`。
 3. **Ubuntu 24.04 Live USB / 双系统**：直接原生 USB3，性能最好；不装双系统也可以用 U 盘启动临时采集。
-4. **Windows MVS 客户端录制**：如果 MVS 客户端支持保存图像/录像，录完拷到上位机或开发机；注意压缩/像素格式。
+4. **Windows MVS 客户端录制**：如果 MVS 客户端支持保存图像/录像，录完拷到上位机或开发机；注意压缩/像素格式。相机倒置安装时 MVS 保存的是原始倒置画面：原始录像回放加 `--rotate-180`，原始 PNG 标定加 `--input-inverted`（`camera_record_test` / `camera_snapshot_test` 已自动翻正，不加这些参数）。
 
 ---
 

@@ -12,3 +12,13 @@ __pycache__/
 479444430-2603a3b3-ae1d-4fa8-afbb-490efde30d77.png
 
 visualization/
+
+# 本地实车测试副本（含本机串口路径/场地参数，不提交；从 sentry_hik.yaml 复制）
+configs/sentry_test.yaml
+
+# 本地模型与训练产物（模型由训练机生成，见 models/README.md）
+models/*
+!models/README.md
+training/armor_obb/runs/
+training/armor_obb/.venv/
+training/armor_obb/datasets/

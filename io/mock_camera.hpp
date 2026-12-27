@@ -14,6 +14,8 @@ class MockCamera : public CameraBase
 public:
   explicit MockCamera(const std::string & config_path);
 
+  // 与真实后端一致：返回“相机原始帧”。当 camera.rotate_180=true 时，本类先按
+  // 正立画面绘制，再翻转 180° 返回（模拟倒置相机），由 io::Camera 翻回正立。
   bool read(cv::Mat & img, std::chrono::steady_clock::time_point & timestamp) override;
 
   // 仅供测试：最近一帧中第一块装甲板的真实距离（米）
@@ -35,6 +37,7 @@ private:
   double cx_ = 751.0;
   double cy_ = 530.0;
   bool is_blue_ = true;
+  bool rotate_180_ = false;
 
   cv::Matx33d R_camera2gimbal_ = cv::Matx33d::eye();
   cv::Vec3d t_camera2gimbal_{0.0, 0.0, 0.0};

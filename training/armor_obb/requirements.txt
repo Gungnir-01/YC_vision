@@ -1,0 +1,22 @@
+# Training kit requirements for training/armor_obb (CPU smoke tests work with
+# the CPU wheels; real training needs an NVIDIA GPU + CUDA build of PyTorch).
+#
+# Versions below are the ones this kit was validated with on CPU (Python 3.12,
+# torch 2.5.1+cpu, torchvision 0.20.1+cpu, ultralytics 8.4.255, onnx 1.24.0,
+# onnxruntime 1.32.0, openvino 2026.5.1).  On the GPU training machine install
+# the CUDA PyTorch build matching the driver first, e.g.:
+#   pip install torch torchvision --index-url https://download.pytorch.org/whl/cu121
+# then install the rest from this file (the torch/torchvision lines below will
+# be satisfied by the installed CUDA build if the version matches).
+
+torch>=2.1,<2.7
+torchvision>=0.16,<0.22
+ultralytics>=8.4.0
+numpy>=1.26
+PyYAML>=6.0
+Pillow>=10.0
+opencv-python>=4.8        # Ultralytics runtime dependency; opencv-python-headless is fine on servers
+onnx>=1.14,<2.0
+onnxruntime>=1.18         # CPU inference / verification (install onnxruntime-gpu instead for CUDA)
+onnxslim>=0.1.71          # optional export simplification (--no-simplify to skip)
+openvino>=2024.0          # ONNX -> OpenVINO IR conversion + latency benchmark

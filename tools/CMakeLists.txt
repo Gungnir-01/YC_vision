@@ -8,7 +8,9 @@ add_library(tools STATIC
   atmosphere.cpp
   crc.cpp
   img_tools.cpp
+  camera_orientation.cpp
   exiter.cpp
+  runtime.cpp
 )
 
 target_include_directories(tools PUBLIC ${PROJECT_SOURCE_DIR})

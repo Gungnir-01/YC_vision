@@ -94,7 +94,12 @@
 - MVS 录像可能丢帧/压缩，实际帧率看文件信息，不要假设一定 120 fps；
 - 录像用于检测/PnP/跟踪调参没问题，但不适合用来标定“端到端延迟”；
 - 如果 OpenCV 打不开 MVS 的 AVI，改用 MVS 的“连续抓图/PNG 序列”，或转成 MJPG AVI；
-- 录完先跑一遍工具，确认 `total_frames`、分辨率、颜色正常，再开始标定/调参。
+- 录完先跑一遍工具，确认 `total_frames`、分辨率、颜色正常，再开始标定/调参；
+- **相机倒置安装时**：MVS 客户端直接录下的是原始倒置画面，回放时要在
+  `detector_video_test` / `auto_aim_offline_test` / `visualize_video` 命令后加 `--rotate-180`；
+  `camera_record_test` 录的视频已经由 `io::Camera` 翻正，**不要**加该参数。详见 README
+  「相机倒置安装（`camera.rotate_180`）」。MVS 抓的 PNG 若用于内参标定，给
+  `calibrate_camera.py` 加 `--input-inverted`。
 
 官方功能说明：[海康 MVS 客户端（含实时预览、图片截取、录像存储）](https://www.hikrobotics.com/cn/machinevision/service/download/?map%5Bmodule%3A%5B0%5D%5D)
 

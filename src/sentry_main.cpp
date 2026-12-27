@@ -22,6 +22,7 @@
 #include "tasks/auto_aim/transform.hpp"
 #include "tools/exiter.hpp"
 #include "tools/logger.hpp"
+#include "tools/runtime.hpp"
 #include "tools/math_tools.hpp"
 #include "tools/version.hpp"
 #include "tools/yaml.hpp"
@@ -64,6 +65,7 @@ int main(int argc, char ** argv)
     if (log_level.empty()) log_level = tools::read<std::string>(debug, "log_level", "info");
     tools::logger()->set_level(log_level);
     tools::logger()->info("[build]\n{}", tools::build_info());
+    tools::apply_runtime_config(config);
 
     const int cli_frames = cli.get<int>("frames");
     int max_frames = cli_frames > 0 ? cli_frames : tools::read<int>(debug, "max_frames", 0);

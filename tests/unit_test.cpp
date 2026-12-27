@@ -7,14 +7,18 @@
 #include <filesystem>
 #include <fstream>
 #include <list>
+#include <stdexcept>
 #include <string>
 #include <vector>
+
+#include <opencv2/calib3d.hpp>
 
 #include "tasks/auto_aim/armor.hpp"
 #include "tasks/auto_aim/target.hpp"
 #include "tasks/auto_aim/tracker.hpp"
 #include "tasks/auto_aim/transform.hpp"
 #include "tools/atmosphere.hpp"
+#include "tools/camera_orientation.hpp"
 #include "tools/crc.hpp"
 #include "tools/extended_kalman_filter.hpp"
 #include "tools/format.hpp"
@@ -147,6 +151,173 @@ void test_configs()
       for (int i = 0; i < 9; ++i) {
         CHECK_NEAR(R_gi[static_cast<std::size_t>(i)], (i % 4 == 0) ? 1.0 : 0.0, 1e-12);
       }
+    }
+  }
+
+  // YOLO 配置：即使还没放模型文件，也要求配置结构、类别和低照度起点一致。
+  const auto yolo = tools::load(base + "/configs/sentry_hik_yolo.yaml");
+  CHECK(yolo["detector"]["backend"].as<std::string>() == "yolo");
+  CHECK(yolo["detector"]["yolo"]["input_size"].as<std::vector<int>>() ==
+        std::vector<int>({768, 768}));
+  const auto classes =
+    yolo["detector"]["yolo"]["classes"].as<std::vector<std::string>>();
+  CHECK(classes.size() == 4);
+  CHECK(classes[0] == "blue_small");
+  CHECK(classes[3] == "red_big");
+  CHECK(yolo["runtime"]["opencv_threads"].as<int>() == 2);
+  CHECK(yolo["detector"]["yolo"]["threads"].as<int>() == 4);
+  CHECK(yolo["camera"]["hikrobot"]["fps"].as<double>() == 40.0);
+  CHECK(yolo["camera"]["hikrobot"]["exposure_us"].as<double>() == 16000.0);
+  CHECK(yolo["camera"]["hikrobot"]["gain_db"].as<double>() == 12.0);
+  CHECK(!yolo["aimer"]["auto_fire"].as<bool>());
+
+  // 相机倒置安装：哨兵 Hik 配置必须开启 rotate_180，且内参/畸变对应旋转后的正立画面。
+  // 2026-12-27 新相机 DB3862068 在倒置 + rotate_180 的正立画面下直接标定（9x7 ChArUco，
+  // 50/60 张有效，固定 k3=0，RMS 0.2982 px）；不是从旧相机 DB0159599 的标定换算而来。
+  // 重标后需同步 4 份哨兵配置与这里的新 K/D（见 docs/相机内参标定.md 第 5 节）。
+  std::vector<std::string> sentry_hik_configs = {
+    "sentry_hik.yaml", "sentry_hik_yolo.yaml"};
+  // pretrain 配置是本地 Bootstrap 试验配置，可能不在 clean clone 里；存在时同样校验。
+  if (std::filesystem::exists(base + "/configs/sentry_hik_yolo_pretrain.yaml")) {
+    sentry_hik_configs.push_back("sentry_hik_yolo_pretrain.yaml");
+  }
+  for (const auto & name : sentry_hik_configs) {
+    const auto cfg = tools::load(base + "/configs/" + name);
+    CHECK(cfg["camera"]["rotate_180"].as<bool>());
+    CHECK(cfg["camera"]["hikrobot"]["serial_number"].as<std::string>() == "DB3862068");
+    const int width = cfg["camera"]["hikrobot"]["width"].as<int>();
+    const int height = cfg["camera"]["hikrobot"]["height"].as<int>();
+    CHECK(width == 1440);
+    CHECK(height == 1080);
+    const auto camera_matrix = cfg["transform"]["camera_matrix"].as<std::vector<double>>();
+    const auto distort_coeffs = cfg["transform"]["distort_coeffs"].as<std::vector<double>>();
+    CHECK(camera_matrix.size() == 9);
+    CHECK(distort_coeffs.size() == 5);
+    if (camera_matrix.size() == 9) {
+      CHECK_NEAR(camera_matrix[0], 1829.3433007053247, 1e-9);
+      CHECK_NEAR(camera_matrix[4], 1814.4614656512711, 1e-9);
+      CHECK_NEAR(camera_matrix[2], 756.68098171218298, 1e-9);
+      CHECK_NEAR(camera_matrix[5], 481.71788011864578, 1e-9);
+    }
+    if (distort_coeffs.size() == 5) {
+      CHECK_NEAR(distort_coeffs[0], -0.05336895472989342, 1e-15);
+      CHECK_NEAR(distort_coeffs[1], 0.15314047353023477, 1e-15);
+      CHECK_NEAR(distort_coeffs[2], -0.0053057015177704848, 1e-15);
+      CHECK_NEAR(distort_coeffs[3], -0.0012042742870273305, 1e-15);
+      CHECK_NEAR(distort_coeffs[4], 0.0, 1e-15);
+    }
+  }
+  // Mock / 步兵配置不应悄悄开启 rotate_180。
+  CHECK(!infantry["camera"].has("rotate_180") || !infantry["camera"]["rotate_180"].as<bool>());
+  const auto infantry_hik = tools::load(base + "/configs/infantry_hik.yaml");
+  CHECK(!infantry_hik["camera"].has("rotate_180") ||
+        !infantry_hik["camera"]["rotate_180"].as<bool>());
+  const auto sentry_mock = tools::load(base + "/configs/sentry.yaml");
+  CHECK(!sentry_mock["camera"].has("rotate_180") ||
+        !sentry_mock["camera"]["rotate_180"].as<bool>());
+}
+
+void test_camera_orientation()
+{
+  // 1) 图像像素级 180° 翻转：像素 (r,c) -> (H-1-r, W-1-c)。
+  cv::Mat img = (cv::Mat_<int>(2, 3) << 1, 2, 3, 4, 5, 6);
+  tools::rotate_image_180(img);
+  CHECK(img.rows == 2);
+  CHECK(img.cols == 3);
+  CHECK(img.at<int>(0, 0) == 6);
+  CHECK(img.at<int>(0, 1) == 5);
+  CHECK(img.at<int>(0, 2) == 4);
+  CHECK(img.at<int>(1, 0) == 3);
+  CHECK(img.at<int>(1, 1) == 2);
+  CHECK(img.at<int>(1, 2) == 1);
+
+  // 2) 内参/畸变换算：用旧哨兵相机 2026-12-22 正装标定值验证 180° 公式（与当前配置无关；
+  //    当前新相机 DB3862068 的配置已直接在旋转后正立画面下标定，不再走此换算）。
+  constexpr int W = 1440;
+  constexpr int H = 1080;
+  const cv::Matx33d K_raw(
+    1834.5107594044639, 0.0, 705.29865812694379, 0.0, 1825.8185891643327,
+    525.69944855731342, 0.0, 0.0, 1.0);
+  const std::vector<double> D_raw = {
+    -0.055722787391971861, 0.17751988301496954, -0.0080450937361245655,
+    -0.0011566229723299155, 0.0};
+  const cv::Matx33d K_rot = tools::rotated_180_camera_matrix(K_raw, W, H);
+  const std::vector<double> D_rot = tools::rotated_180_distort_coeffs(D_raw);
+  CHECK_NEAR(K_rot(0, 0), K_raw(0, 0), 1e-12);
+  CHECK_NEAR(K_rot(1, 1), K_raw(1, 1), 1e-12);
+  CHECK_NEAR(K_rot(0, 1), 0.0, 1e-12);
+  CHECK_NEAR(K_rot(1, 0), 0.0, 1e-12);
+  CHECK_NEAR(K_rot(0, 2), (W - 1) - K_raw(0, 2), 1e-12);
+  CHECK_NEAR(K_rot(1, 2), (H - 1) - K_raw(1, 2), 1e-12);
+  CHECK_NEAR(K_rot(0, 2), 733.7013418730562, 1e-9);
+  CHECK_NEAR(K_rot(1, 2), 553.3005514426866, 1e-9);
+  CHECK(D_rot.size() == 5);
+  CHECK_NEAR(D_rot[0], D_raw[0], 1e-15);
+  CHECK_NEAR(D_rot[1], D_raw[1], 1e-15);
+  CHECK_NEAR(D_rot[2], -D_raw[2], 1e-15);
+  CHECK_NEAR(D_rot[3], -D_raw[3], 1e-15);
+  CHECK_NEAR(D_rot[4], D_raw[4], 1e-15);
+
+  // 换算两次回到原值（切换正装/倒置配置时可逆）。
+  const cv::Matx33d K_back = tools::rotated_180_camera_matrix(K_rot, W, H);
+  const std::vector<double> D_back = tools::rotated_180_distort_coeffs(D_rot);
+  CHECK_NEAR(K_back(0, 2), K_raw(0, 2), 1e-12);
+  CHECK_NEAR(K_back(1, 2), K_raw(1, 2), 1e-12);
+  CHECK_NEAR(D_back[2], D_raw[2], 1e-15);
+  CHECK_NEAR(D_back[3], D_raw[3], 1e-15);
+
+  // 奇数尺寸/非居中主点也按 (W-1)-cx 精确镜像。
+  const cv::Matx33d K_odd(500.0, 0.0, 2.0, 0.0, 480.0, 3.0, 0.0, 0.0, 1.0);
+  const cv::Matx33d K_odd_rot = tools::rotated_180_camera_matrix(K_odd, 5, 7);
+  CHECK_NEAR(K_odd_rot(0, 2), 2.0, 1e-12);  // (5-1)-2 = 2
+  CHECK_NEAR(K_odd_rot(1, 2), 3.0, 1e-12);  // (7-1)-3 = 3
+  // 畸变不足 4 个时（没有切向项）保持原样。
+  const std::vector<double> D_short = {0.1, -0.2};
+  CHECK(tools::rotated_180_distort_coeffs(D_short) == D_short);
+  // 12/14 系数（tilt/thin-prism）不在本函数支持范围，必须显式报错而非静默算错。
+  bool rejected_unsupported = false;
+  try {
+    (void)tools::rotated_180_distort_coeffs(std::vector<double>(12, 0.0));
+  } catch (const std::invalid_argument &) {
+    rejected_unsupported = true;
+  }
+  CHECK(rejected_unsupported);
+
+  // 3) 数值投影等价性：
+  //    原始相机系点 p 用 K/D 投影得到像素 u；把 u 翻转 180° 后，应等于把点
+  //    旋转到相机系 p'=(-x,-y,z) 后，用 K'/D' 投影得到的像素。
+  cv::Mat K_raw_mat(3, 3, CV_64F);
+  cv::Mat K_rot_mat(3, 3, CV_64F);
+  for (int r = 0; r < 3; ++r) {
+    for (int c = 0; c < 3; ++c) {
+      K_raw_mat.at<double>(r, c) = K_raw(r, c);
+      K_rot_mat.at<double>(r, c) = K_rot(r, c);
+    }
+  }
+  cv::Mat D_raw_mat(1, 5, CV_64F);
+  cv::Mat D_rot_mat(1, 5, CV_64F);
+  for (int i = 0; i < 5; ++i) {
+    D_raw_mat.at<double>(0, i) = D_raw[static_cast<std::size_t>(i)];
+    D_rot_mat.at<double>(0, i) = D_rot[static_cast<std::size_t>(i)];
+  }
+  const cv::Vec3d zero(0.0, 0.0, 0.0);
+  const std::vector<cv::Vec3d> points = {
+    {0.12, -0.08, 2.0}, {-0.35, 0.22, 1.3}, {0.6, 0.35, 4.5}, {-0.05, 0.01, 0.8}};
+  for (const auto & p : points) {
+    std::vector<cv::Point3f> object_raw = {cv::Point3f(
+      static_cast<float>(p[0]), static_cast<float>(p[1]), static_cast<float>(p[2]))};
+    std::vector<cv::Point3f> object_rot = {cv::Point3f(
+      static_cast<float>(-p[0]), static_cast<float>(-p[1]), static_cast<float>(p[2]))};
+    std::vector<cv::Point2f> proj_raw;
+    std::vector<cv::Point2f> proj_rot;
+    cv::projectPoints(object_raw, zero, zero, K_raw_mat, D_raw_mat, proj_raw);
+    cv::projectPoints(object_rot, zero, zero, K_rot_mat, D_rot_mat, proj_rot);
+    CHECK(proj_raw.size() == 1 && proj_rot.size() == 1);
+    if (proj_raw.size() == 1 && proj_rot.size() == 1) {
+      // projectPoints 用 float 对象点参与畸变计算，误差在 1e-4 px 量级；1e-3 px 足够
+      // 判定 180° 换算与像素翻转严格等价。
+      CHECK_NEAR(proj_rot[0].x, (W - 1) - proj_raw[0].x, 1e-3);
+      CHECK_NEAR(proj_rot[0].y, (H - 1) - proj_raw[0].y, 1e-3);
     }
   }
 }
@@ -1667,6 +1838,7 @@ int main()
   test_format();
   test_yaml();
   test_configs();
+  test_camera_orientation();
   test_math();
   test_trajectory();
   test_trajectory_drag();

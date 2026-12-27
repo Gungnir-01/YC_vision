@@ -15,7 +15,8 @@
 namespace io
 {
 // CameraBase：具体后端（Mock/USB/Hik）只负责“同步读一帧”；
-// Camera 包装类负责起采集线程、丢旧留新，主循环从队列取最新帧。
+// Camera 包装类负责起采集线程、丢旧留新、按 camera.rotate_180 把倒置相机
+// 的原始帧旋转 180°，主循环从队列取最新帧（始终是正立画面）。
 class CameraBase
 {
 public:
@@ -50,6 +51,10 @@ private:
   tools::ThreadSafeQueue<Frame, true> queue_{2};
   std::atomic<bool> quit_{false};
   std::thread thread_;
+  bool rotate_180_ = false;  // 相机倒置安装：采集线程把原始帧旋转 180° 再入队
+  int expected_width_ = 0;   // 配置里的相机分辨率；用于首帧尺寸不一致时告警
+  int expected_height_ = 0;
+  bool frame_size_warned_ = false;
 };
 }  // namespace io
 

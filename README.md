@@ -14,6 +14,8 @@ RoboMaster 第一年视觉系统（步兵 + 哨兵共用一套代码）。
 > - [待改进与精度提升](<docs/待改进与精度提升.md>)：量化指标、P0/P1/P2 路线
 > - [MVS SDK 安装指南](<docs/MVS_SDK安装指南.md>)：海康相机环境从零安装与排查
 > - [VM 相机开发环境](<docs/VM相机开发环境.md>)：暂时没有比赛上位机时，用 VMware Ubuntu 24.04 临时接相机采数据
+> - [YOLO 装甲板检测插件](<docs/YOLO插件训练与部署.md>)：MobileNetV3-Small + YOLOv8-OBB、训练/导出、OpenVINO 部署与低照度相机配置
+> - [公开数据预训练记录](<training/armor_obb/PRETRAIN_RMCV.md>)：rmcv/armor 的许可、四类映射、数据划分与预训练结果
 
 ---
 
@@ -29,6 +31,7 @@ RoboMaster 第一年视觉系统（步兵 + 哨兵共用一套代码）。
 | OpenCV | 4.6.0（FFMPEG=YES, GUI=QT5） | ≥ 4.5 |
 | Eigen / yaml-cpp / fmt / spdlog | 未安装开发头文件 | **本方案不依赖** |
 | 海康 MVS SDK | 5.1.1（SDK 4.9.0.3），`/opt/MVS` | 哨兵 MV-CS016-10UC 实车需要；可选 |
+| OpenVINO runtime | 2026.5.1（用户级 venv：`~/yc_vision_deps`） | **可选**；YOLO 检测后端需要（CPU 推理），传统后端不依赖 |
 | 相机 / 串口设备 | 比赛上位机（NUC 原生 Ubuntu）已就绪，海康 MV-CS016-10UC 直连；开发机 WSL 无相机、无串口 | 默认 Mock |
 
 ```bash
@@ -47,6 +50,17 @@ ctest --test-dir build --output-on-failure
 # 查看编译时版本信息
 ./build/infantry_main --version
 ```
+
+启用可选的 YOLO-OBB 检测后端（需要 OpenVINO；没有模型文件时不要选 `backend: yolo`）：
+
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+  -DYC_WITH_OPENVINO=ON \
+  -DOpenVINO_DIR=/home/saobing/yc_vision_deps/venv/lib/python3.12/site-packages/openvino/cmake
+cmake --build build -j"$(nproc)"
+```
+
+> 默认构建不依赖 OpenVINO。部署 YOLO 时请用上面的参数重新配置；模型训练与导出见 [YOLO 装甲板检测插件](<docs/YOLO插件训练与部署.md>)。
 
 ### VS Code 的 include 爆红怎么修
 
@@ -79,7 +93,8 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 
 | 测试 | 结果 |
 |---|---|
-| `unit_test` | PASS（YAML/format/数学/四元数/EKF/真空+阻力弹道/CRC（含 WDU CRC8/CRC16-Modbus）/Transform/版本） |
+| `unit_test` | PASS（YAML/format/数学/四元数/EKF/真空+阻力弹道/CRC（含 WDU CRC8/CRC16-Modbus）/Transform/版本/配置） |
+| `yolo_obb_test` | PASS（letterbox、OBB 解码、类别无关 NMS、四角点顺序、类别映射） |
 | `wdu_sentry_link_test` | PASS（下位机固定基准帧编解码/流解析/模式映射/姿态转换与插值/伪终端收发与断链超时） |
 | `pipeline_test` 120 帧 | 检出率 100%，重投影 0.104 px，PnP 相对距离误差 0.36%，第 2 帧锁定，fire 正常触发（目标靠近中心时） |
 | `infantry_mock` 300 帧 | PASS |
@@ -96,8 +111,11 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 src/                   应用层： infantry_main.cpp / sentry_main.cpp / aim_view.*（实时调试窗口）
 tasks/auto_aim/        功能层： 识别器/分类器/估计器/决策器/坐标变换器
   armor.*              灯条、装甲板数据结构
-  classifier.*         阶段一：红蓝颜色判断
-  detector.*           传统二值化检测：灯条 -> 配对装甲板
+  classifier.*         传统后端的红蓝颜色判断
+  detector.*           检测门面：detector.backend = traditional | yolo
+  traditional_detector.* 传统二值化检测：灯条 -> 配对装甲板
+  yolo_detector.*      OpenVINO YOLO-OBB 检测插件（MNV3-Small 主干）
+  yolo_obb.*           letterbox、OBB 解码、NMS、四角点排序
   solver.*             solvePnP + 重投影误差 + 相机/云台/世界坐标
   transform.*          坐标变换（步兵云台角 / 哨兵 IMU 四元数）
   target.*             世界系 6 维匀速 EKF
@@ -121,11 +139,14 @@ tools/                 工具层
   trajectory.*         线性空气阻力/真空统一弹道
   crc.*                CRC16（同济 SP）/ CRC8 + CRC16-Modbus（WDU Seasky）
   thread_safe_queue.hpp
+  runtime.*            OpenCV 线程数等运行期配置
   img_tools.* / exiter.* / version.*
+  camera_orientation.* 相机倒置 180° 画面翻转 + 内参/畸变换算
 tools/calibration/     相机内参标定：make_charuco_board.py / calibrate_camera.py
-configs/               infantry.yaml / infantry_hik.yaml / sentry.yaml / sentry_hik.yaml
-docs/                  相机内参标定 / 打磨 SOP / 无相机行动 / 代码阅读 / 精度提升 / MVS SDK / VM 相机环境 / WDU 联调
-tests/                 unit_test / pipeline_test / wdu_sentry_link_test / detector_video_test / auto_aim_offline_test / camera_record_test / camera_snapshot_test / visualize_video
+training/armor_obb/    YOLO-OBB 训练套件（MNV3-Small 模型定义 / train / export / 数据检查 / 公开数据转换；仅训练机需要 PyTorch）
+configs/               infantry.yaml / infantry_hik.yaml / sentry.yaml / sentry_hik.yaml / sentry_hik_yolo.yaml
+docs/                  相机内参标定 / 打磨 SOP / 无相机行动 / 代码阅读 / 精度提升 / MVS SDK / VM 相机环境 / WDU 联调 / YOLO 插件
+tests/                 unit_test / pipeline_test / camera_rotate_180_test / wdu_sentry_link_test / detector_video_test / yolo_obb_test / auto_aim_offline_test / camera_record_test / camera_snapshot_test / visualize_video
 docs/                  精度提升与待改进文档
 scripts/check_env.sh   环境检查
 .vscode/               VS Code C/C++ IntelliSense 配置
@@ -136,8 +157,8 @@ scripts/check_env.sh   环境检查
 
 ```text
 相机采集线程 ──(容量 2，丢旧留新)──> 主循环
-  帧 + 时间戳
-    → Detector: 灰度/二值化/轮廓/灯条/配对 → list<Armor>
+  帧 + 时间戳（camera.rotate_180=true 时在这里先旋转 180°，见「相机倒置安装」）
+    → Detector（traditional: 灰度/二值化/灯条配对；yolo: OpenVINO OBB）→ list<Armor>
     → Solver:  IPPE + refineLM → 相机系→云台系→世界系
     → Tracker: 敌方颜色过滤、关联、EKF 状态机 → list<Target>
     → Aimer:   预测+线性阻力弹道+当前姿态 → Command(control/fire/yaw/pitch)
@@ -209,22 +230,35 @@ scripts/check_env.sh   环境检查
 
 ## 4. 配置说明
 
-`configs/infantry.yaml`、`configs/sentry.yaml`（Mock）与 `configs/infantry_hik.yaml`、`configs/sentry_hik.yaml`（海康 CS016 实车）结构一致：
+`configs/infantry.yaml`、`configs/sentry.yaml`（Mock）、`configs/infantry_hik.yaml`、`configs/sentry_hik.yaml`（海康 CS016 实车传统基线）以及 `configs/sentry_hik_yolo.yaml`（YOLO 后端 + 低照度起点）结构一致：
 
 | 分组 | 关键项 |
 |---|---|
 | `enemy_color` | `blue` / `red`，Tracker 只跟踪敌方颜色 |
-| `camera` | `name: mock|usb|hikrobot|mindvision`、`usb.*`、`hikrobot.*`、`mock.*` |
-| `transform` | 相机内参、畸变、`R_camera2gimbal`、`t_camera2gimbal`、`R_gimbal2imubody` |
-| `detector` | 二值化阈值、灯条/装甲板几何阈值、大小板比例阈值 |
+| `camera` | `name: mock|usb|hikrobot|mindvision`、`rotate_180`（相机倒置安装；见「相机倒置安装」）、`usb.*`、`hikrobot.*`、`mock.*`；低照度实测见 `sentry_hik_yolo.yaml` 的 40 fps / 16 ms / 12 dB |
+| `transform` | 相机内参、畸变（`rotate_180=true` 时对应旋转后的正立画面）、`R_camera2gimbal`、`t_camera2gimbal`、`R_gimbal2imubody` |
+| `detector` | `backend: traditional|yolo`；traditional 使用二值化阈值、灯条/装甲板几何阈值、大小板比例阈值；yolo 使用 `detector.yolo.*`（模型、输入尺寸、类别、阈值、NMS、线程） |
 | `solver` | 灯条长度、大小板宽度、`refine_pnp`、`max_reprojection_error_px` |
 | `tracker` | 敌方颜色、`min_detect_count`、`max_temp_lost_count`、关联半径、`association_max_margin`、EKF 噪声、`battle_mode`（1v1/3v3）；3v3 可用 `target_priority.{infantry,sentry,heavy}` 配置 `ArmorName` 到兵种优先级的映射 |
 | `aimer` | yaw/pitch 偏移、`aim_delay`、`auto_fire`、容差、`air_resistance_k`、`air_temperature_c`、`air_pressure_kpa`、参考温压 |
 | `gimbal` | `mock`、`protocol: sp|seasky`、串口、波特率、`angle_mode`、`link_timeout_ms`、Mock 弹速 |
 | `imu` | `name: seasky|dm|mock`（哨兵默认 seasky）、达妙串口、波特率、Mock 旋转速度 |
+| `runtime` | 可选；`opencv_threads` 限制 OpenCV 线程数，避免和 OpenVINO 推理抢核 |
 | `debug` | `show`、`log_level`、`max_frames`、`log_interval` |
 
 > **3v3 多目标**：`tracker.battle_mode: 3v3`（哨兵配置）启用多轨迹跟踪与优先级选目标：步兵 > 哨兵 > 重装；优先级用 `tracker.target_priority.{infantry,sentry,heavy}` 配置 `ArmorName` 映射（当前代码默认 `infantry=[two,three,four,five]`、`sentry=[sentry]`、`heavy=[one]`，待赛项确认后按实际号数/图标调整）。同优先级保持当前锁定（滞回），仅当前目标丢失或更高优先级目标确认后切换；`1v1`（步兵）仍走原单目标逻辑。调试窗口在 3v3 下用蓝框显示其余被跟踪目标（`TRACK #id`），绿框仍为选中目标，HUD 显示 `tracks` 与选中目标编号/兵种；日志新增 `tracks`/`selected`。
+
+### YOLO-OBB 检测后端
+
+仓库已经接入第二条可切换的检测路径：`detector.backend: yolo` 使用 **MobileNetV3-Small 主干 + YOLOv8-OBB 旋转框头**，经 OpenVINO 在 NUC CPU 上推理，输出仍然是带四角点、红/蓝、大小板的 `Armor`，PnP/跟踪/瞄准不需要分支。传统二值化后端仍是默认，且保留为回退。
+
+- 配置模板：`configs/sentry_hik_yolo.yaml`。`detector.yolo.model` 默认指向 `models/armor_obb_mnv3s_768/armor_obb.xml`；**仓库不包含训练好的权重**，必须先在训练机上用真实标注数据训练并导出，详见 [YOLO 装甲板检测插件](<docs/YOLO插件训练与部署.md>) 和 [training/armor_obb/README.md](<training/armor_obb/README.md>)。自采数据备齐前，可先用公开 `rmcv/armor` 训练 Bootstrap 权重（来源/许可/统计见 [PRETRAIN_RMCV.md](<training/armor_obb/PRETRAIN_RMCV.md>)），之后再用本队数据微调；公开数据的指标和权重不能作为实车验收依据。2026-12-27 已训练出第一版权重，放在 `models/pretrain_rmcv_768/`，试验配置为 `configs/sentry_hik_yolo_pretrain.yaml`（明确标注 BOOTSTRAP；正式配置仍是 `sentry_hik_yolo.yaml`）。
+- 训练/转换只在另一台有 NVIDIA GPU 的机器上进行；NUC 只负责 OpenVINO 推理。使用时需要以 `-DYC_WITH_OPENVINO=ON` 重新配置（见第 1 节）。
+- 当前 NUC 实测（OpenVINO FP32，随机权重只验证计算量）：960×960 输入 4 线程约 57 ms（约 17 fps），768×768 约 38 ms（约 25 fps）。因此配置默认采用 **768×768 输入 + 4 线程**；训练可先在 960 输入上做，导出时用 `--imgsz 768`，或者在训练时就选 768。2026-12-27 用公开预训练权重（`models/pretrain_rmcv_768/armor_obb_openvino.xml`，768/4 线程）在 NUC 上跑 qdu 测试视频：C++ `detect()` p50≈35.7 ms、p95≈40.3 ms，26.5 fps；**仍只是公开数据 Bootstrap，不是本队相机验收**。
+- 相机实测（2026-12-27，暗实验室、无靶）：60 fps/8 ms/12 dB → 60 fps/12 ms/12 dB → **40 fps/16 ms/12 dB** → 30 fps/20 ms/12 dB，画面均值约为 27 → 40 → **55** → 68/255；相机增益写 18/24 dB 会被钳位在 12 dB。当前采用 **40 fps + 16 ms + 12 dB**（均值约 55，p99≈181，几乎无过曝），自动曝光/白平衡仍关闭。若目标运动拖影不可接受，可退回 60 fps/12 ms；若仍嫌暗且可接受更大拖影，可改 30 fps/20 ms。换场地后必须重新确认并重新采数据。
+- 当前真实预览配置 `configs/sentry_test.yaml` 也已同步为同样的相机参数；其传统检测阈值从 20 初调到 200（新曝光下无靶测试未误检，有靶后仍需复核）。
+- 模板默认 `gimbal.mock: true`、`aimer.auto_fire: false`，只用于无开火验证。实车上电时复制你的真实云台串口配置，并继续保持 `auto_fire: false`，直到通过文档里的延迟/漏检/测距验收。
+- 本阶段 YOLO 只输出“红/蓝 × 大/小板”四类，不输出兵种/号码；`Armor::name` 仍为 `not_armor`。启动时如果模型缺失/形状不匹配/类别数不符，会直接报错，不会静默切回传统后端。
 
 ### 接真实硬件
 
@@ -295,6 +329,56 @@ export LD_LIBRARY_PATH=/opt/MVS/lib/64:$LD_LIBRARY_PATH
 - 用 `./scripts/check_env.sh` 看是否检测到 MVS SDK/海康 USB 设备。
 - 若 `MV_CC_OpenDevice` 失败，先关闭 MVS 客户端，检查相机是否被其他进程占用；必要时重新插拔相机、换 USB3 口或检查供电。
 
+### 相机倒置安装（`camera.rotate_180`）
+
+机械结构需要把相机倒置安装时，在相机配置里加一行即可让画面恢复正立：
+
+```yaml
+camera:
+  name: hikrobot
+  rotate_180: true   # 相机物理倒置：采集线程把原始帧旋转 180° 再送检测/显示/录像
+```
+
+当前哨兵 Hik 配置（`configs/sentry_hik.yaml`、`sentry_hik_yolo.yaml`、`sentry_hik_yolo_pretrain.yaml` 以及本地测试副本 `sentry_test.yaml`）已开启；步兵/Mock 配置未开启。如果步兵相机也倒置，在对应配置加同一行，并按下面规则更新/重标内参。
+
+> **新相机标定记录（2026-12-27）**：实车已更换新相机 **MV-CS016-10UC，serial `DB3862068`**（旧相机 `DB0159599` 的 2026-12-22 标定不再适用）。新相机在倒置安装 + `rotate_180: true` 下重新采图 60 张，剔除 10 张（8 张单张 RMS>0.5 px、2 张角点不足）后用 50 张完成标定：`data/calibration/calibration_fixk3.yaml`，9×7 ChArUco 27 mm，固定 k3=0，**RMS 0.2982 px**，最大板面倾角 46.4°，`fx=1829.34, fy=1814.46, cx=756.68, cy=481.72`。哨兵配置已写入该 K/D、`serial_number: DB3862068`；`data/calibration/` 保留原始图、剔除图和结果，标定采图用了临时配置 `data/calibration/config_calib.yaml`（80 ms/10 fps，仅提高曝光）。
+
+**代码行为**：
+
+- `io::Camera` 在采集线程拿到原始帧后、入队前统一调用 `tools::rotate_image_180()` 做 180° 翻转（等价上下 + 左右翻转）。因此 `sentry_main`/`infantry_main` 的检测、`aim_view` 调试画面、`camera_record_test` 录像、`camera_snapshot_test` 采图看到的都是正立画面。
+- 没有用相机 SDK 的 `ReverseX/ReverseY` 做硬件翻转：BayerRG8 下硬件翻转可能改变 Bayer 相位、导致 R/B 通道互换；软件翻转在 Bayer→BGR 之后进行，颜色和坐标更可控。单帧翻转开销很小（整图拷贝量级）。
+- `MockCamera` 也遵守 `camera.rotate_180`：先按正立画面绘制，再翻转成倒置原始帧返回，供 `camera_rotate_180_test` 做端到端回归。
+
+**内参/外参口径（重要）**：
+
+- `transform.camera_matrix`、`transform.distort_coeffs` 必须对应**旋转后送入算法的正立画面**，不是相机的原始倒置输出。若已有原始画面标定，按 180° 公式换算：
+
+  ```text
+  fx' = fx,  fy' = fy,  k1/k2/k3 不变
+  cx' = (W-1) - cx,  cy' = (H-1) - cy
+  p1' = -p1,  p2' = -p2
+  ```
+
+  该换算是自反的（再做一次回到原值），`tools/camera_orientation.cpp` 与 `unit_test` 的投影等价性测试覆盖了它。当前哨兵配置里的 K/D 是 2026-12-27 新相机在**旋转后正立画面**下直接标定的结果（不是换算值）；关闭 `rotate_180` 或切回正装时，按同一公式把当前 K/D 换算回原始画面，或直接重标。
+- `transform.R_camera2gimbal`、`t_camera2gimbal` 对应旋转后（正立画面）相机系 → 云台系。相机倒置并用 `rotate_180` 把画面转回正立后，等效相机系与正装一致，原有正装外参可继续使用；但如果只是给一个**正装**相机加 180° 画面翻转（相机本身没倒置），等效相机系转了 180°，外参需要重标（或按 `R_raw * Rz(180°)` 换算）。机械倒置若还改变了相机原点位置，`t_camera2gimbal` 仍需重新标定。
+- 切换 `rotate_180` 后不要沿用未换算的旧内参；改对焦/光圈/分辨率/ROI 或换镜头后仍必须重标。
+
+**标定与数据采集**：
+
+- `camera_snapshot_test` 保存的是旋转后的正立 PNG，与 `transform` 内参口径一致；`calibrate_camera.py` 的结果可直接粘贴进配置，不需要换算。
+- 无显示器 / SSH / VS Code 远程时，可用浏览器采图页：`camera_snapshot_test ... --control-dir <dir>` 配合 `python3 tools/calibration/calibration_ui.py --control-dir <dir> --images-dir <图片目录> --port 8765`，页面提供实时画面与保存/撤销/结束按钮（详见 [docs/相机内参标定.md](docs/相机内参标定.md) 3.1.1）。
+- 若标定图是相机直接保存的**原始倒置** PNG（例如 MVS 客户端未做翻转），运行 `calibrate_camera.py` 时加 `--input-inverted`，脚本会把输出换算成正立画面口径。
+- `camera_record_test` 录下的是已翻转的正立视频，适合直接作为 YOLO/传统视觉数据；离线回放时用同一份配置，**不要**再加 `--rotate-180`。
+- 回放相机直接录的原始倒置视频时，`detector_video_test` / `auto_aim_offline_test` / `visualize_video` 加 `--rotate-180` 把帧翻回正立（此时配置内参也应是正立画面口径）。
+- 相机倒置**之前**用正装相机录的旧视频画面本来就是正立的，但对应旧的原始内参：回放它们请用旧配置/旧内参，不要加 `--rotate-180`（加了会把画面翻倒）。
+
+**验证**：
+
+- `ctest --test-dir build --output-on-failure` 新增 `camera_rotate_180_test`：用 Mock 生成倒置原始帧，经 `io::Camera` 翻转、检测、PnP，检查解出的云台系位置与 `rotate_180=false` 基准一致。
+- 实车首次启用建议先 `--display` 确认画面正立、灯条红蓝正确、PnP 距离合理；再用标定板复测 2/3/5 m。
+- 浏览器实时预览脚本 `scripts/gimbal_track_test.sh` 会链接 `build/io/libio.a`；脚本已改为在静态库更新后自动重编 `preview_serial`（也可 `--rebuild` 强制）。若手动运行旧 `preview_serial` 二进制，它不含 `rotate_180` 翻转，预览会倒置并与新内参错配。
+- 本地测试副本（如 `sentry_test.yaml`）若从旧备份复制，必须同步 `rotate_180: true` 和换算后的 K/D；不要混用 `logs/` 下的旧配置备份或 `yc_live_bench/live.yaml` 等正装时期配置（旧内参会让 yaw/pitch 偏约 0.8~0.9° 而重投影几乎不变，很难从日志发现）。
+
 ### 安全
 
 - `auto_fire` 默认开启，但只在“目标本帧有效 + 弹道可解 + 角度在容差内”时置 fire。
@@ -349,6 +433,9 @@ export LD_LIBRARY_PATH=/opt/MVS/lib/64:$LD_LIBRARY_PATH
 
 - 当前合成图 1440×1080 下主循环约 120 fps（实测 118~121 fps，采集→当前延迟约 1~2 ms）。
 - 同济 `demo.avi` 离线传统检测约 200 fps（Release，当前 CPU）。
+- YOLO-OBB（OpenVINO CPU，结构权重只用于测计算量，4 线程）：768×768 输入下 `detect()` p50≈38 ms、p95≈40 ms，离线回放约 25 fps；960×960 约 p50≈57 ms（约 17 fps）。因此当前 4:3 相机配置选 768×768 部署，960 只作为更高输入分辨率、但帧率更低的备选（需重新验收）。
+- 公开预训练真实权重（768 输入、4 线程、NUC C++/OpenVINO）在 `qdu_gimbal_0507` 40 帧视频上：p50≈35.7 ms、p95≈40.3 ms，整体 26.5 fps；60 TP / 1 FP / 1 FN（与标注按 IoU 0.5 核对）。用于验证公共数据链路，不是本队最终性能。
+- 用结构权重 + Mock 相机跑 `sentry_main`（768×768、4 线程）约 25.7 fps；日志 `latency` 约 51.8 ms（包含相机队列/等待）。真实相机上线前必须重新测。
 - 日志中的 `latency` 是“图像采集时间戳 → 当前处理完”的耗时，不包含串口传输和下位机响应。
 
 ---
@@ -362,6 +449,8 @@ ctest --test-dir build --output-on-failure
 # 单独运行
 ./build/unit_test
 ./build/pipeline_test
+./build/camera_rotate_180_test    # 相机倒置 rotate_180：Mock 倒置帧 -> 翻转 -> 检测/PnP
+./build/yolo_obb_test             # YOLO OBB 预处理/解码/NMS/角点顺序
 ./build/wdu_sentry_link_test      # Seasky 固定基准帧 + 伪终端链路测试
 ./build/infantry_main configs/infantry.yaml --frames=300
 ./build/sentry_main  configs/sentry.yaml  --frames=300
@@ -372,6 +461,13 @@ ctest --test-dir build --output-on-failure
 
 # 逐帧看每块装甲板的类型/ratio/灯条像素长度/距离，排查误检
 ./build/detector_video_test configs/infantry_hik.yaml data/test.avi 300 --verbose
+
+# YOLO 后端离线回放：需要模型文件与已启用的 OpenVINO 构建；--dump-jsonl 供一致性对比
+./build/detector_video_test configs/sentry_hik_yolo.yaml data/test.avi 300 --dump-jsonl /tmp/yolo.jsonl
+
+# 回放“倒置相机直接录下的原始倒置视频”（未旋转）时加 --rotate-180 翻回正立；
+# camera_record_test 录的视频已经翻转，回放时不要再加此参数（否则翻两次）
+./build/detector_video_test configs/sentry_hik.yaml data/raw_inverted.avi 300 --rotate-180
 
 # 真实视频全链路回放（检测 -> PnP -> 跟踪 -> 瞄准/开火判定）
 ./build/auto_aim_offline_test configs/infantry.yaml \
@@ -439,6 +535,7 @@ python3 -m http.server 8000
    ./build/camera_record_test configs/sentry_hik.yaml data/capture_3m.avi 300 120
    ```
    1440×1080、锁曝光/增益，尽量包含静止/移动/远近/不同光照/负样本；存在 `data/`（已 gitignore）。
+   > 相机倒置安装（`camera.rotate_180: true`）时：`camera_record_test` 录出的视频已经由采集线程翻正，回放时**不要**加 `--rotate-180`；如果是 MVS 客户端直接录的原始倒置视频，回放时给 `detector_video_test` / `auto_aim_offline_test` / `visualize_video` 加 `--rotate-180`（见「相机倒置安装」一节）。
 2. 把视频拷到开发机 `~/YC_vision/data/`。
 3. 先用 `detector_video_test` 看检测率、PnP 距离、重投影：
    ```bash
@@ -459,7 +556,7 @@ python3 -m http.server 8000
 
 - 采用同济 `/mnt/e/rm/sp_vision_25-main` 的四层结构、命名和注释习惯；仓库内 `.clang-format` 直接取自同济。
 - 2 空格缩进、Allman 大括号、类名 CamelCase、函数/成员 `snake_case`、成员变量尾下划线、头文件保护 `AUTO_AIM__...`。
-- 参考 `armor.*`、`detector.cpp` 传统视觉、`solver.cpp` PnP、`gimbal` 协议/CRC、`math_tools`、`trajectory`、`thread_safe_queue`、`extended_kalman_filter`、`logger`、`yaml`、`img_tools` 等实现。参考代码为 MIT License（TongjiSuperPower/sp_vision_25），本仓库文件头已注明来源。
+- 参考 `armor.*`、`traditional_detector.*` 传统视觉、`yolo_detector.*` / `yolo_obb.*` 检测插件、`solver.cpp` PnP、`gimbal` 协议/CRC、`math_tools`、`trajectory`、`thread_safe_queue`、`extended_kalman_filter`、`logger`、`yaml`、`img_tools` 等实现。参考代码为 MIT License（TongjiSuperPower/sp_vision_25），本仓库文件头已注明来源。
 - 完整 MIT 许可与版权声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 - 为适配当前机器并兼容 NUC，代码使用 **C++17 + OpenCV + 标准库**，不依赖 Eigen/yaml-cpp/fmt/spdlog；用 `tools::format` 保持同济风格的 `{}` 日志。
 - 核心源码已补充“为什么/坐标系/公式/失败条件”级别中文注释；建议配合 [代码阅读指南](<docs/代码阅读指南.md>) 从 `detector.cpp` 开始读。
@@ -468,13 +565,13 @@ python3 -m http.server 8000
 
 ## 8. 当前限制与下一步
 
-**阶段一已实现**：传统二值化检测、颜色分类、IPPE+LM PnP、重投影过滤、世界系 6 维 CV-EKF、1v1 单目标跟踪、**3v3 多目标并行跟踪与优先级选目标**、线性空气阻力弹道、开火判定、步兵/哨兵双入口、Mock/USB/海康工业相机/串口/DM IMU 接口、WDU 哨兵 Seasky 下位机接口（含下位机 IMU 姿态源）。
+**阶段一已实现**：传统二值化检测、颜色分类、IPPE+LM PnP、重投影过滤、世界系 6 维 CV-EKF、1v1 单目标跟踪、**3v3 多目标并行跟踪与优先级选目标**、线性空气阻力弹道、开火判定、步兵/哨兵双入口、Mock/USB/海康工业相机/串口/DM IMU 接口、WDU 哨兵 Seasky 下位机接口（含下位机 IMU 姿态源）；**可切换的 YOLO-OBB/OpenVINO 检测后端基础设施已接入**（传统后端仍为默认）。
 
 **明确未实现 / 需后续补**：
 
 - WDU 下位机当前只执行 `0x0001` 的 Yaw 增量；Pitch、开火字段已由上位机发送但下位机尚未接线（详见 [WDU 联调文档](<docs/WDU哨兵上下位机联调.md>)）；
 
-- 数字/兵种分类与 YOLO 分类器接入（当前多目标优先级映射已可配置，但 `Armor::name` 仍为 `not_armor`，待分类器输出兵种/号数）；
+- YOLO-OBB 后端还没有用真实数据训练出的权重；真实采集、标注、训练、性能/测距验收和阈值标定待完成；兵种/号码分类仍未接入（`Armor::name` 仍为 `not_armor`）；
 - 整车旋转/装甲切换模型（当前多目标按装甲板中心跟踪，换板/同车多板仍可能形成多条轨迹）；
 - 线性阻力弹道已实现，但 `air_resistance_k`/弹速/枪管偏移仍待实测标定；二次阻力、风、自旋未实现；
 - 海康 MV-CS016-10UC 直连比赛上位机；相机→云台外参、弹道与枪管偏移等仍待实车标定；迈德威视 SDK 实机后端未实现；

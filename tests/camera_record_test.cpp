@@ -3,6 +3,10 @@
 // 在 NUC 上配合 configs/sentry_hik.yaml 使用：
 //   ./build/camera_record_test configs/sentry_hik.yaml data/capture_3m.avi 300 120
 // 开发机也可以先拿 Mock 验证录制链路。
+//
+// 采集线程已经应用 camera.rotate_180，所以录下的视频是正立画面（与 transform 内参
+// 口径一致）。离线回放这种视频时直接用同一份配置即可，不要再加 --rotate-180；
+// 只有回放相机直接保存的原始倒置视频时才需要 --rotate-180。
 #include <opencv2/opencv.hpp>
 
 #include <cstdio>
@@ -11,6 +15,7 @@
 
 #include "io/camera.hpp"
 #include "tools/logger.hpp"
+#include "tools/yaml.hpp"
 
 int main(int argc, char ** argv)
 {
@@ -33,6 +38,13 @@ int main(int argc, char ** argv)
   tools::logger()->set_level(tools::LogLevel::info);
 
   try {
+    const bool rotate_180 =
+      tools::read<bool>(tools::load(config_path)["camera"], "rotate_180", false);
+    if (rotate_180) {
+      tools::logger()->info(
+        "[record] camera.rotate_180=true: frames are rotated upright before writing; replay "
+        "with the same config and do NOT add --rotate-180 to offline tools");
+    }
     io::Camera camera(config_path);
 
     cv::VideoWriter writer;

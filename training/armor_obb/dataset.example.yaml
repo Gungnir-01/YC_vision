@@ -1,0 +1,41 @@
+# =============================================================================
+# Example dataset YAML for the RoboMaster armor YOLOv8-OBB detector.
+# Copy this file, then edit `path` (and, if needed, train/val) for your data.
+#
+# Directory layout expected:
+#   /absolute/path/to/armor_obb_dataset/
+#     images/train/*.png|jpg|...
+#     images/val/*.png|jpg|...
+#     labels/train/*.txt
+#     labels/val/*.txt
+#
+# Label format: YOLO-OBB, ONE OBJECT PER LINE, exactly 9 columns:
+#   class x1 y1 x2 y2 x3 y3 x4 y4
+# where x1..y4 are the four corners of the rotated armor rectangle in
+# normalized image coordinates (0..1), ordered around the rectangle (clockwise
+# or counter-clockwise; Ultralytics fits the minimum-area rectangle).  Do NOT
+# use 5-column detect labels (class cx cy w h) -- Ultralytics expects polygons/
+# OBB corners and will treat a >6-column row as a polygon.  Do NOT use 8-column
+# polygons without a class.
+#
+# Fixed class order (must match mnv3_backbone.CLASS_NAMES and the ONNX manifest):
+#   0 blue_small
+#   1 blue_big
+#   2 red_small
+#   3 red_big
+#
+# `path` SHOULD BE ABSOLUTE: Ultralytics resolves a relative `path` against its
+# global datasets_dir, which is easy to get wrong.  check_dataset.py enforces
+# this.  `train`/`val` are relative to `path`.
+# =============================================================================
+
+path: /absolute/path/to/armor_obb_dataset
+train: images/train
+val: images/val
+
+nc: 4
+names:
+  0: blue_small
+  1: blue_big
+  2: red_small
+  3: red_big

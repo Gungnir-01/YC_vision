@@ -8,6 +8,7 @@
 #include <thread>
 #include <vector>
 
+#include "tools/camera_orientation.hpp"
 #include "tools/logger.hpp"
 #include "tools/math_tools.hpp"
 #include "tools/yaml.hpp"
@@ -30,6 +31,10 @@ MockCamera::MockCamera(const std::string & config_path)
   const auto camera = yaml["camera"];
   const auto mock = camera["mock"];
 
+  // Mock 也遵守 camera.rotate_180：绘制时用配置里的（正立画面）内参，
+  // 返回前翻转成“倒置相机原始帧”，由 io::Camera 统一翻回正立。
+  // 注意：transform.camera_matrix 必须与“正立画面”一致，这一点与真实相机相同。
+  rotate_180_ = tools::read<bool>(camera, "rotate_180", false);
   width_ = tools::read<int>(mock, "width", 1440);
   height_ = tools::read<int>(mock, "height", 1080);
   fps_ = tools::read<double>(mock, "fps", 120.0);
@@ -80,8 +85,10 @@ MockCamera::MockCamera(const std::string & config_path)
 
   next_frame_ = std::chrono::steady_clock::now();
   tools::logger()->info(
-    "[MockCamera] {}x{} @ {} fps, targets={}, distance=[{:.2f}, {:.2f}] m, enemy={}", width_,
-    height_, fps_, target_count_, min_distance_, max_distance_, is_blue_ ? "blue" : "red");
+    "[MockCamera] {}x{} @ {} fps, targets={}, distance=[{:.2f}, {:.2f}] m, enemy={}, "
+    "rotate_180={}",
+    width_, height_, fps_, target_count_, min_distance_, max_distance_,
+    is_blue_ ? "blue" : "red", rotate_180_);
 }
 
 bool MockCamera::read(cv::Mat & img, std::chrono::steady_clock::time_point & timestamp)
@@ -97,6 +104,9 @@ bool MockCamera::read(cv::Mat & img, std::chrono::steady_clock::time_point & tim
 
   img = cv::Mat(height_, width_, CV_8UC3, cv::Scalar(20, 20, 20));
   draw_frame(img, t_seconds);
+  // 模拟倒置相机：返回未旋转的倒置原始帧，io::Camera 会再翻回正立。
+  // 直接使用 MockCamera（例如 pipeline_test）时，如果需要正立画面需自行翻转。
+  if (rotate_180_) tools::rotate_image_180(img);
   ++frame_index_;
   return true;
 }

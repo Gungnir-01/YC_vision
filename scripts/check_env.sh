@@ -107,6 +107,24 @@ else
   fi
 fi
 
+# ---------- OpenVINO（可选；YOLO 检测后端需要） ----------
+OPENVINO_CMAKE="${OpenVINO_DIR:-}"
+if [ -z "${OPENVINO_CMAKE}" ]; then
+  for candidate in "${HOME}/yc_vision_deps/venv/lib/python3.12/site-packages/openvino/cmake"; do
+    if [ -f "${candidate}/OpenVINOConfig.cmake" ]; then
+      OPENVINO_CMAKE="${candidate}"
+      break
+    fi
+  done
+fi
+if [ -n "${OPENVINO_CMAKE}" ] && [ -f "${OPENVINO_CMAKE}/OpenVINOConfig.cmake" ]; then
+  info "OpenVINO CMake: ${OPENVINO_CMAKE}（YOLO 后端可选；构建时 -DYC_WITH_OPENVINO=ON）"
+elif command -v ovc >/dev/null 2>&1; then
+  info "检测到 OpenVINO CLI（YOLO 后端可选；配置 OpenVINO_DIR 后 -DYC_WITH_OPENVINO=ON）"
+else
+  info "未检测到 OpenVINO（可选；传统后端不依赖；YOLO 后端见 docs/YOLO插件训练与部署.md）"
+fi
+
 # ---------- 可选依赖（本方案不使用） ----------
 [ -e /usr/include/eigen3/Eigen/Core ] && info "检测到 Eigen3（本方案未使用）" || info "未检测到 Eigen3（本方案不依赖）"
 [ -e /usr/include/yaml-cpp/yaml.h ] && info "检测到 yaml-cpp（本方案未使用）" || info "未检测到 yaml-cpp（本方案不依赖）"
