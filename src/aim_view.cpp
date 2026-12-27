@@ -85,13 +85,97 @@ cv::Rect armor_box(const auto_aim::Armor & armor, int margin)
     static_cast<int>(std::ceil(max_y - min_y)) + 2 * margin);
 }
 
+void draw_vehicle_radar(
+  cv::Mat & img, const std::vector<const auto_aim::TrackInfo *> & active_tracks,
+  const auto_aim::TrackInfo * selected_track)
+{
+  bool any_vehicle = false;
+  for (const auto * track : active_tracks) {
+    if (track->vehicle && !track->armor_centers.empty()) {
+      any_vehicle = true;
+      break;
+    }
+  }
+  if (!any_vehicle || img.empty()) return;
+
+  const int size = std::min(320, std::min(img.cols, img.rows) / 2);
+  const int pad = 16;
+  const cv::Rect rect(img.cols - size - pad, img.rows - size - pad, size, size);
+  if (rect.x < 0 || rect.y < 0) return;
+  cv::Mat panel = img(rect);
+  cv::Mat tint(panel.size(), panel.type(), kPanelColor);
+  cv::addWeighted(panel, 0.3, tint, 0.7, 0, panel);
+  cv::rectangle(img, rect, cv::Scalar(70, 70, 70), 1);
+
+  double range = 2.5;
+  for (const auto * track : active_tracks) {
+    if (!track->vehicle) continue;
+    range = std::max(range, cv::norm(track->vehicle_center) + track->vehicle_radius + 0.5);
+  }
+  const double scale = (size * 0.5 - 18.0) / range;
+  const cv::Point origin(rect.x + size / 2, rect.y + size / 2);
+  const auto to_map = [&](double wx, double wy) {
+    // 俯视图：世界 +x（前方）朝上，+y（左）朝左；与画面左右直观一致。
+    return cv::Point(
+      origin.x - static_cast<int>(std::lround(wy * scale)),
+      origin.y - static_cast<int>(std::lround(wx * scale)));
+  };
+
+  cv::drawMarker(img, origin, cv::Scalar(180, 180, 180), cv::MARKER_CROSS, 10, 1);
+  cv::putText(
+    img, "TOP VIEW  x:up  y:left", cv::Point(rect.x + 8, rect.y + 18),
+    cv::FONT_HERSHEY_SIMPLEX, 0.42, kHudText, 1, cv::LINE_AA);
+
+  for (const auto * track : active_tracks) {
+    if (!track->vehicle || track->armor_centers.empty()) continue;
+    const bool is_selected = track == selected_track;
+    const cv::Scalar color =
+      is_selected ? kLockedColor
+                  : (track->state == "temp_lost" ? kTempLostColor : kOtherTrackColor);
+    const cv::Point center = to_map(track->vehicle_center[0], track->vehicle_center[1]);
+    const int radius_px = std::max(2, static_cast<int>(std::lround(track->vehicle_radius * scale)));
+    if (is_selected) {
+      cv::circle(img, center, radius_px, color, 2, cv::LINE_AA);
+    } else {
+      cv::circle(img, center, radius_px, color, 1, cv::LINE_AA);
+    }
+    cv::drawMarker(img, center, color, cv::MARKER_CROSS, 7, 1);
+    cv::line(img, origin, center, cv::Scalar(80, 80, 80), 1, cv::LINE_AA);
+    cv::putText(
+      img, tools::format("#{}", track->id), center + cv::Point(6, -6),
+      cv::FONT_HERSHEY_SIMPLEX, 0.42, color, 1, cv::LINE_AA);
+
+    for (int k = 0; k < static_cast<int>(track->armor_centers.size()); ++k) {
+      const auto & p = track->armor_centers[static_cast<std::size_t>(k)];
+      const cv::Point q = to_map(p[0], p[1]);
+      const bool selected_plate = is_selected && k == track->selected_armor;
+      cv::circle(
+        img, q, selected_plate ? 5 : 3,
+        selected_plate ? kLockedColor : (is_selected ? kOtherTrackColor : color),
+        selected_plate ? cv::FILLED : 1, cv::LINE_AA);
+      if (is_selected) {
+        cv::putText(
+          img, tools::format("{}", k), q + cv::Point(5, 4), cv::FONT_HERSHEY_SIMPLEX, 0.36,
+          selected_plate ? kLockedColor : kHudText, 1, cv::LINE_AA);
+      }
+    }
+    if (is_selected) {
+      const auto & sp = track->armor_centers[static_cast<std::size_t>(
+        std::clamp(track->selected_armor, 0, static_cast<int>(track->armor_centers.size()) - 1))];
+      cv::line(
+        img, center, to_map(sp[0], sp[1]), cv::Scalar(120, 120, 120), 1, cv::LINE_AA);
+    }
+  }
+}
+
 void draw_hud(
   cv::Mat & img, const Info & info, const io::Command & command, const std::string & state,
-  int tracks_count, const std::string & selected_tag)
+  int tracks_count, const std::string & selected_tag, const std::string & vehicle_line)
 {
   const int pad = 16;
   const int line_h = 34;
-  const int panel_h = std::min(img.rows, pad * 2 + line_h * 2);
+  const bool has_vehicle_line = !vehicle_line.empty();
+  const int panel_h = std::min(img.rows, pad * 2 + line_h * (has_vehicle_line ? 3 : 2));
   if (panel_h <= 0 || img.cols <= 0) return;
 
   cv::Mat panel = img(cv::Rect(0, 0, img.cols, panel_h));
@@ -126,6 +210,11 @@ void draw_hud(
   cv::putText(
     img, line2, cv::Point(pad, y2), cv::FONT_HERSHEY_SIMPLEX, 0.68,
     auto_aim ? state_color(state) : cv::Scalar(0, 220, 255), 2, cv::LINE_AA);
+  if (has_vehicle_line) {
+    cv::putText(
+      img, vehicle_line, cv::Point(pad, y2 + line_h), cv::FONT_HERSHEY_SIMPLEX, 0.58,
+      cv::Scalar(200, 230, 255), 1, cv::LINE_AA);
+  }
 
   // 左下角按键提示
   draw_tag(
@@ -154,6 +243,18 @@ void draw(
     multi && selected_track != nullptr
       ? tools::format("#{} {}", selected_track->id, track_class_label(*selected_track))
       : std::string();
+  std::string vehicle_line;
+  if (selected_track != nullptr && selected_track->vehicle &&
+      selected_track->target.initialized()) {
+    vehicle_line = tools::format(
+      "VEH #{}: c=({:.2f},{:.2f},{:.2f})  a={:.1f} deg  w={:+.2f} rad/s  r={:.3f} m  "
+      "plate {}/{}  nis={:.1f}",
+      selected_track->id, selected_track->vehicle_center[0], selected_track->vehicle_center[1],
+      selected_track->vehicle_center[2], tools::rad2deg(selected_track->vehicle_yaw),
+      selected_track->vehicle_yaw_rate, selected_track->vehicle_radius,
+      selected_track->selected_armor + 1, selected_track->armor_count,
+      selected_track->target.last_nis());
+  }
 
   // 1) 先画候选装甲板（细黄框）；避免把锁定目标重复画一遍。
   for (const auto & armor : armors) {
@@ -209,10 +310,13 @@ void draw(
     draw_tag(img, label, anchor, color, kPanelColor, 0.72, 2);
   }
 
-  // 4) 顶部 HUD；放在最后，保证压在任何框/标签之上。
+  // 4) 俯视雷达：显示整车中心/轨迹环/预测装甲板/选中板（不依赖相机投影）。
+  draw_vehicle_radar(img, active_tracks, selected_track);
+
+  // 5) 顶部 HUD；放在最后，保证压在任何框/标签之上。
   draw_hud(
     img, info, command, info.tracker_state, static_cast<int>(active_tracks.size()),
-    selected_tag);
+    selected_tag, vehicle_line);
 }
 
 void draw(

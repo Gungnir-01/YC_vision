@@ -42,6 +42,8 @@ Aimer::Aimer(const std::string & config_path)
   yaw_offset_ = tools::deg2rad(tools::read<double>(aimer, "yaw_offset", 0.0));
   pitch_offset_ = tools::deg2rad(tools::read<double>(aimer, "pitch_offset", 0.0));
   aim_delay_ = tools::read<double>(aimer, "aim_delay", 0.02);
+  temp_lost_lead_ = tools::read<bool>(aimer, "temp_lost_lead", false);
+  max_lead_m_ = tools::read<double>(aimer, "max_lead_m", 0.8);
   auto_fire_ = tools::read<bool>(aimer, "auto_fire", true);
   first_tolerance_ = tools::deg2rad(tools::read<double>(aimer, "first_tolerance", 3.0));
   second_tolerance_ = tools::deg2rad(tools::read<double>(aimer, "second_tolerance", 2.0));
@@ -62,6 +64,7 @@ Aimer::Aimer(const std::string & config_path)
   relative_angles_ = tools::read<std::string>(gimbal, "angle_mode", "absolute") == "relative";
 
   if (aim_delay_ < 0.0) aim_delay_ = 0.0;
+  if (!std::isfinite(max_lead_m_)) max_lead_m_ = 0.0;
   if (!std::isfinite(air_resistance_k_ref_) || air_resistance_k_ref_ < 0.0) {
     air_resistance_k_ref_ = 0.0;
   }
@@ -85,9 +88,9 @@ Aimer::Aimer(const std::string & config_path)
 
   tools::logger()->info(
     "[Aimer] offset=({:.2f},{:.2f}) deg, delay={:.3f}s, auto_fire={}, angle_mode={}, "
-    "air_resistance_k={:.4f} 1/s",
+    "temp_lost_lead={}, max_lead={:.2f} m, air_resistance_k={:.4f} 1/s",
     tools::rad2deg(yaw_offset_), tools::rad2deg(pitch_offset_), aim_delay_, auto_fire_,
-    relative_angles_ ? "relative" : "absolute", air_resistance_k_);
+    relative_angles_ ? "relative" : "absolute", temp_lost_lead_, max_lead_m_, air_resistance_k_);
   tools::logger()->info(
     "[Aimer] air: T={:.1f}C P={:.2f}kPa rho={:.4f}kg/m3, ref=({:.1f}C,{:.2f}kPa,rho={:.4f}), "
     "k_ref={:.4f} -> k={:.4f} 1/s",
@@ -118,11 +121,19 @@ io::Command Aimer::aim(
   double fly_time = 0.0;
   tools::Trajectory trajectory;
 
+  // temp_lost 期间默认不做陈旧速度外推（只保持最后有效瞄准点）；
+  // 若 temp_lost_lead=true，则允许整车环模型继续预测，但仍受 max_lead_m 限幅。
+  const bool lead_enabled = target.updated() || temp_lost_lead_;
+  const auto predicted_at = [&](std::chrono::steady_clock::time_point t) {
+    if (!lead_enabled) return target.predicted_aim_xyz(target.last_update());
+    return target.predicted_aim_xyz(t);
+  };
+
   // 迭代“预测时刻 + 飞行时间”：
   //   先预测未来位置 -> 解弹道得到飞行时间 -> 把预测时刻再往后推飞行时间
   //   直到飞行时间收敛。目标越快/越远，迭代越重要。
   for (int iter = 0; iter < 8; ++iter) {
-    const cv::Vec3d predicted = target.predicted_xyz(future);
+    const cv::Vec3d predicted = predicted_at(future);
     const double horizontal = std::hypot(predicted[0], predicted[1]);
     trajectory = tools::Trajectory(bullet_speed, horizontal, predicted[2], air_resistance_k_);
     if (trajectory.unsolvable) {
@@ -140,7 +151,23 @@ io::Command Aimer::aim(
     fly_time = new_fly_time;
   }
 
-  const cv::Vec3d predicted = target.predicted_xyz(future);
+  cv::Vec3d predicted = predicted_at(future);
+  // 保护性限幅：预测点相对当前瞄准点的提前量不超过 max_lead_m。
+  // 防止坏关联/坏速度把 yaw 命令瞬间甩到很远；<=0 表示不限制。
+  // 注意：temp_lost 且 temp_lost_lead=false 时 predicted 保持 last_update 的
+  // 瞄准点（不随时间外推），此时不能再拿 predicted_aim_xyz(now) 当基准做
+  // 限幅，否则会把陈旧的 now 外推点重新拉回命令里，违背 temp_lost_lead=false。
+  if (max_lead_m_ > 0.0 && lead_enabled) {
+    const cv::Vec3d aim_now = target.predicted_aim_xyz(now);
+    const cv::Vec3d lead = predicted - aim_now;
+    const double lead_norm = cv::norm(lead);
+    if (lead_norm > max_lead_m_) {
+      predicted = aim_now + lead * (max_lead_m_ / lead_norm);
+      tools::logger()->debug(
+        "[Aimer] lead clamped {:.2f} -> {:.2f} m (updated={})", lead_norm, max_lead_m_,
+        target.updated());
+    }
+  }
   const double horizontal = std::hypot(predicted[0], predicted[1]);
   trajectory = tools::Trajectory(bullet_speed, horizontal, predicted[2], air_resistance_k_);
   if (trajectory.unsolvable) return {};

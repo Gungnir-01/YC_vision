@@ -108,9 +108,13 @@
 ```bash
 ./build/detector_video_test configs/infantry_hik.yaml data/static_3m.avi 300
 ./build/auto_aim_offline_test configs/infantry_hik.yaml data/static_3m.avi 300
+# 旋转/动态目标看 11D/EKF/命令时按视频帧率生成时间戳并 paced（默认 realtime 会放大角速度/速度）
+./build/auto_aim_offline_test configs/sentry_test.yaml data/rotating.avi 1200 --fixed-fps=40 --paced
 # 逐帧看每块装甲板：类型/ratio/灯条像素长度/距离/重投影
 ./build/detector_video_test configs/infantry_hik.yaml data/static_3m.avi 300 --verbose
 ```
+
+> 旋转靶车/多板目标的根因分析与 11D 验收方法见 [整车11维模型与旋转目标跟踪](<整车11维模型与旋转目标跟踪.md>)。
 
 把输出抄到表里：
 
@@ -210,7 +214,7 @@ detection_rate=100% armors=301 solved=301 avg_distance=0.49m avg_reproj=2.26px
 1. 阈值随光照变化，每次都要重调 → 自适应阈值/形态学/多阈值；
 2. 远距离灯条角点抖动明显 → PCA/边缘拟合/亚像素精修（`detector.cpp`）；
 3. PnP 距离反复跳变，重投影却很小 → 平面双解/连续性选解、yaw 重投影优化（`solver.cpp`）；
-4. 目标一换板 EKF 就乱 → 整车旋转/装甲切换模型（`target.cpp`/`tracker.cpp`）；
+4. 目标一换板 EKF 就乱 → 整车旋转/装甲切换模型（`target.cpp`/`tracker.cpp`；哨兵 3v3 已于 2026-12-27 实现 11 维环模型，见新文档）；
 5. 动态目标预测总滞后 → 运动模型/延迟补偿（`target.cpp`/`aimer.cpp`）；
 6. 哨兵底盘旋转时世界系漂 → IMU 安装/时间同步（`transform.cpp`/`io/imu.cpp`）。
 

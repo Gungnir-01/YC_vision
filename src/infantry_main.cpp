@@ -207,12 +207,21 @@ int main(int argc, char ** argv)
         const double avg_reproj = reproj_count > 0 ? reproj_sum / reproj_count : 0.0;
         const double avg_latency = latency_count > 0 ? latency_sum_ms / latency_count : 0.0;
         const double target_distance = targets.empty() ? 0.0 : targets.front().distance();
+        std::string vehicle_log;
+        for (const auto & info : tracker.tracks()) {
+          if (!info.selected || !info.vehicle || !info.target.initialized()) continue;
+          vehicle_log = tools::format(
+            " veh=({:.2f},{:.2f},{:.2f}) w={:+.2f} r={:.3f} plate={}",
+            info.vehicle_center[0], info.vehicle_center[1], info.vehicle_center[2],
+            info.vehicle_yaw_rate, info.vehicle_radius, info.selected_armor + 1);
+          break;
+        }
         tools::logger()->info(
           "[main] fps={:.1f} frames={} armors={} tracks={} selected={} reproj={:.2f}px "
-          "target={} dist={:.2f}m cmd=({:.2f},{:.2f})deg fire={} latency={:.1f}ms",
+          "target={} dist={:.2f}m cmd=({:.2f},{:.2f})deg fire={} latency={:.1f}ms{}",
           fps, frame_count, armors.size(), tracker.track_count(), tracker.selected_track_id(),
           avg_reproj, tracker.state(), target_distance, tools::rad2deg(command.yaw),
-          tools::rad2deg(command.pitch), command.fire, avg_latency);
+          tools::rad2deg(command.pitch), command.fire, avg_latency, vehicle_log);
 
         log_start = now;
         fps_frames = 0;

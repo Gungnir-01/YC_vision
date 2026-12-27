@@ -229,6 +229,61 @@ bool finite_xyz(const cv::Vec3d & xyz)
 {
   return std::isfinite(xyz[0]) && std::isfinite(xyz[1]) && std::isfinite(xyz[2]);
 }
+
+VehicleMeasurement vehicle_measurement_from_armor(const Armor & armor)
+{
+  VehicleMeasurement m;
+  m.xyz_in_world = armor.xyz_in_world;
+  m.normal_yaw_in_world = armor.normal_yaw_in_world;
+  m.normal_yaw_valid = armor.normal_yaw_valid;
+  m.type = armor.type;
+  m.reprojection_error = armor.reprojection_error;
+  return m;
+}
+
+VehicleMeasurement vehicle_measurement_from_pose(const ArmorPose & pose)
+{
+  VehicleMeasurement m;
+  m.xyz_in_world = pose.xyz_in_world;
+  m.normal_yaw_in_world = pose.normal_yaw_in_world;
+  m.normal_yaw_valid = pose.valid;
+  m.type = pose.type;
+  m.reprojection_error = pose.reprojection_error;
+  return m;
+}
+
+struct VehicleObservation
+{
+  const Armor * armor = nullptr;
+  // 主解 + Solver 提供的 small/big/IPPE 候选；用于车辆关联时选最自洽的观测。
+  std::vector<VehicleMeasurement> measurements;
+};
+
+VehicleObservation make_vehicle_observation(const Armor & armor)
+{
+  VehicleObservation obs;
+  obs.armor = &armor;
+  const auto add = [&](const VehicleMeasurement & m) {
+    if (!m.normal_yaw_valid || !finite_xyz(m.xyz_in_world)) return;
+    for (const auto & existing : obs.measurements) {
+      const double pos_diff = cv::norm(existing.xyz_in_world - m.xyz_in_world);
+      const double yaw_diff =
+        std::abs(tools::limit_rad(existing.normal_yaw_in_world - m.normal_yaw_in_world));
+      if (existing.type == m.type && pos_diff < 0.01 && yaw_diff < 0.03) return;
+    }
+    obs.measurements.push_back(m);
+  };
+  for (const auto & pose : armor.pose_variants) {
+    if (!pose.valid) continue;
+    add(vehicle_measurement_from_pose(pose));
+  }
+  // 主解总是加入（若候选列表已含主解则按几何去重），保证候选开关关闭/
+  // Armor 由测试直接构造时仍可用。
+  add(vehicle_measurement_from_armor(armor));
+  return obs;
+}
+
+constexpr double kVehicleTypeMismatchPenalty = 6.0;  // 代价单位与 match_plate 的归一化残差一致
 }  // namespace
 
 Tracker::Tracker(const std::string & config_path)
@@ -242,6 +297,7 @@ Tracker::Tracker(const std::string & config_path)
 
   battle_mode_ = tools::read<std::string>(tracker, "battle_mode", "1v1");
   multi_target_ = battle_mode_ == "3v3";
+  const std::string model = tools::read<std::string>(tracker, "model", "cv6");
   min_detect_count_ = tools::read<int>(tracker, "min_detect_count", 3);
   max_temp_lost_count_ = tools::read<int>(tracker, "max_temp_lost_count", 15);
   association_radius_ = tools::read<double>(tracker, "association_radius", 1.0);
@@ -261,10 +317,72 @@ Tracker::Tracker(const std::string & config_path)
   armor_priority_.fill(kPriorityUnknown);
   load_priority_map(tracker, armor_priority_);
 
+  // vehicle 11 维整车模型配置（当前只用于 3v3；1v1 保持 cv6）。
+  vehicle_model_ = model == "vehicle" && multi_target_;
+  if (model == "vehicle" && !multi_target_) {
+    tools::logger()->warn(
+      "[Tracker] tracker.model=vehicle is currently only supported for battle_mode=3v3; "
+      "fallback to cv6 for battle_mode={}",
+      battle_mode_);
+  }
+  const auto vehicle = tracker["vehicle"];
+  vehicle_params_.armor_num = tools::read<int>(vehicle, "armor_num", 4);
+  vehicle_params_.radius_prior = tools::read<double>(vehicle, "radius_prior", 0.18);
+  vehicle_params_.radius_min = tools::read<double>(vehicle, "radius_min", 0.06);
+  vehicle_params_.radius_max = tools::read<double>(vehicle, "radius_max", 0.45);
+  vehicle_params_.secondary_radius_prior =
+    tools::read<double>(vehicle, "secondary_radius_prior", 0.0);
+  vehicle_params_.secondary_radius_max =
+    tools::read<double>(vehicle, "secondary_radius_max", 0.12);
+  vehicle_params_.height_offset_prior = tools::read<double>(vehicle, "height_offset_prior", 0.0);
+  vehicle_params_.height_offset_max = tools::read<double>(vehicle, "height_offset_max", 0.10);
+  vehicle_params_.center_accel_noise = tools::read<double>(vehicle, "center_accel_noise", 3.0);
+  vehicle_params_.yaw_accel_noise = tools::read<double>(vehicle, "yaw_accel_noise", 3.0);
+  vehicle_params_.radius_walk = tools::read<double>(vehicle, "radius_walk", 0.002);
+  vehicle_params_.geometry_walk = tools::read<double>(vehicle, "geometry_walk", 0.001);
+  vehicle_params_.measurement_xy_noise =
+    tools::read<double>(vehicle, "measurement_xy_noise", 0.03);
+  vehicle_params_.measurement_z_noise =
+    tools::read<double>(vehicle, "measurement_z_noise", 0.03);
+  const double yaw_noise_deg = tools::read<double>(vehicle, "measurement_yaw_noise_deg", 8.6);
+  vehicle_params_.measurement_yaw_noise = std::max(1e-3, tools::deg2rad(yaw_noise_deg));
+  vehicle_params_.max_speed = tools::read<double>(vehicle, "max_speed", 20.0);
+  vehicle_params_.max_yaw_rate = tools::read<double>(vehicle, "max_yaw_rate", 15.0);
+  vehicle_params_.max_nis = tools::read<double>(vehicle, "max_nis", 9.0);
+  vehicle_params_.estimate_secondary_geometry =
+    tools::read<bool>(vehicle, "estimate_secondary_geometry", false);
+  vehicle_params_.yaw_measurement_enabled =
+    tools::read<bool>(vehicle, "yaw_measurement_enabled", true);
+  const std::string aim_plate_mode =
+    tools::read<std::string>(vehicle, "aim_plate_mode", "tracked");
+  vehicle_params_.aim_plate_mode =
+    aim_plate_mode == "best_facing" ? AimPlateMode::best_facing : AimPlateMode::tracked;
+  vehicle_assoc_dist_ = tools::read<double>(vehicle, "max_association_dist", 0.45);
+  const double max_yaw_deg = tools::read<double>(vehicle, "max_plate_yaw_error_deg", 60.0);
+  vehicle_max_plate_yaw_error_ = std::max(0.1, tools::deg2rad(max_yaw_deg));
+  vehicle_type_consistency_ = tools::read<bool>(vehicle, "type_consistency", true);
+  const std::string type_prior = tools::read<std::string>(vehicle, "type_prior", "auto");
+  if (type_prior == "small") {
+    vehicle_type_prior_ = static_cast<int>(small);
+  } else if (type_prior == "big") {
+    vehicle_type_prior_ = static_cast<int>(big);
+  } else {
+    vehicle_type_prior_ = -1;
+  }
+  vehicle_type_lock_hits_ = tools::read<int>(vehicle, "type_lock_hits", 5);
+  vehicle_allow_type_switch_ = tools::read<bool>(vehicle, "allow_type_switch", false);
+  vehicle_lost_timeout_s_ = tools::read<double>(vehicle, "lost_timeout_s", 0.35);
+  vehicle_new_track_sep_ = tools::read<double>(vehicle, "new_track_exclusion_dist", 0.5);
+  if (vehicle_assoc_dist_ < 0.05) vehicle_assoc_dist_ = 0.05;
+  if (vehicle_type_lock_hits_ < 0) vehicle_type_lock_hits_ = 0;
+  if (vehicle_lost_timeout_s_ < 0.05) vehicle_lost_timeout_s_ = 0.05;
+  if (vehicle_new_track_sep_ < 0.1) vehicle_new_track_sep_ = 0.1;
+
   tools::logger()->info(
-    "[Tracker] enemy={}, battle_mode={}, min_detect={}, max_temp_lost={}, association={:.2f} m",
-    enemy_color == "red" ? "red" : "blue", battle_mode_, min_detect_count_,
-    max_temp_lost_count_, association_radius_);
+    "[Tracker] enemy={}, battle_mode={}, model={}, min_detect={}, max_temp_lost={}, "
+    "association={:.2f} m",
+    enemy_color == "red" ? "red" : "blue", battle_mode_, vehicle_model_ ? "vehicle" : "cv6",
+    min_detect_count_, max_temp_lost_count_, association_radius_);
 
   if (multi_target_) {
     tools::logger()->info(
@@ -274,6 +392,20 @@ Tracker::Tracker(const std::string & config_path)
   } else {
     tools::logger()->info("[Tracker] 1v1 single-target mode; target_priority ignored");
   }
+  if (vehicle_model_) {
+    tools::logger()->info(
+      "[Tracker] vehicle11: armor_num={}, r_prior={:.3f} [{:.2f},{:.2f}], l_prior={:.3f}, "
+      "h_prior={:.3f}, estimate_geometry={}, assoc_dist={:.2f} m, max_yaw_err={:.1f} deg, "
+      "type_consistency={}, type_prior={}, lock_hits={}, lost_timeout={:.2f} s, aim_plate_mode={}",
+      vehicle_params_.armor_num, vehicle_params_.radius_prior, vehicle_params_.radius_min,
+      vehicle_params_.radius_max, vehicle_params_.secondary_radius_prior,
+      vehicle_params_.height_offset_prior, vehicle_params_.estimate_secondary_geometry,
+      vehicle_assoc_dist_, tools::rad2deg(vehicle_max_plate_yaw_error_),
+      vehicle_type_consistency_,
+      vehicle_type_prior_ < 0 ? "auto" : (vehicle_type_prior_ == static_cast<int>(small) ? "small" : "big"),
+      vehicle_type_lock_hits_, vehicle_lost_timeout_s_,
+      vehicle_params_.aim_plate_mode == AimPlateMode::best_facing ? "best_facing" : "tracked");
+  }
 }
 
 std::list<Target> Tracker::track(
@@ -281,6 +413,7 @@ std::list<Target> Tracker::track(
   cv::Size image_size)
 {
   last_image_size_ = image_size;
+  if (multi_target_ && vehicle_model_) return track_multi_vehicle(armors, timestamp, image_size);
   if (multi_target_) return track_multi(armors, timestamp, image_size);
 
   // ======================= 1v1：原单目标状态机（行为保持不变） =======================
@@ -501,6 +634,400 @@ std::list<Target> Tracker::track_multi(
   update_selection();
 
   // 7) 输出：选中目标在最前，其余已确认活动目标按选目标排序在后；tentative 不返回。
+  std::list<Target> targets;
+  for (const Track * track : ordered_tracks()) {
+    if (track->state == TrackState::tentative) continue;
+    targets.push_back(track->target);
+  }
+  return targets;
+}
+
+// ============================================================================
+// 3v3 vehicle 11 维模式：整车轨迹 + 板相位关联
+// ============================================================================
+bool Tracker::vehicle_type_allowed(const Track & track, ArmorType type) const
+{
+  if (!vehicle_type_consistency_ || track.type == type) return true;
+  // 配置了类型先验时（如当前 3v3 靶车/步兵全为 small），锁定为该类型后直接拒绝
+  // 另一尺寸候选；否则小/大解在阈值附近翻面会制造幽灵轨迹。
+  if (
+    vehicle_type_prior_ >= 0 &&
+    track.type == static_cast<ArmorType>(vehicle_type_prior_) &&
+    type != static_cast<ArmorType>(vehicle_type_prior_)) {
+    return false;
+  }
+  // 未确认/未锁定的 tentative 允许先尝试另一种大小板假设；一旦确认后默认锁定，
+  // 避免 big/small 交替把同一辆车拆成两组距离/幽灵轨迹。
+  if (track.state == TrackState::tentative || track.hits < vehicle_type_lock_hits_) return true;
+  return vehicle_allow_type_switch_;
+}
+
+void Tracker::add_vehicle_track(
+  const Armor & armor, const VehicleMeasurement & measurement, ArmorType type,
+  std::chrono::steady_clock::time_point timestamp, cv::Size image_size)
+{
+  Track track;
+  track.id = next_track_id_++;
+  track.vehicle = true;
+  track.type = type;
+  track.target = Target(vehicle_params_);
+  if (!track.target.init_vehicle(measurement, timestamp, 0)) {
+    tools::logger()->debug("[Tracker] vehicle track init failed (invalid normal yaw)");
+    return;
+  }
+  track.target.set_selected_armor_index(0);
+  track.last_armor = armor;
+  track.last_armor.type = type;
+  track.has_armor = true;
+  track.last_observed_plate = 0;
+  track.score = score(track.last_armor, image_size);
+  track.priority = priority_of(armor.name);
+  track.armor_name = armor.name;
+  track.detect_count = 1;
+  track.hits = 1;
+  track.temp_lost_count = 0;
+  track.matched_this_frame = true;
+  track.new_this_frame = true;
+  track.counted_this_frame = true;  // 本帧首次命中已在 detect_count/hits 中计入
+  track.selected_plate_matched = true;
+  track.best_matched_plate = 0;
+  track.best_match_cost = 0.0;
+  track.plate_matched.fill(false);
+  track.plate_matched[0] = true;
+
+  if (min_detect_count_ <= 1) {
+    track.state = TrackState::tracking;
+    log_track_acquired(track);
+  } else {
+    track.state = TrackState::tentative;
+    tools::logger()->debug(
+      "[Tracker] vehicle track #{} tentative (type={}, distance={:.2f} m)", track.id,
+      type == big ? "big" : "small", track.target.distance());
+  }
+  tracks_.push_back(std::move(track));
+}
+
+bool Tracker::apply_vehicle_observation(
+  Track & track, const Armor & armor, const VehicleMeasurement & measurement, ArmorType type,
+  int plate, std::chrono::steady_clock::time_point timestamp, cv::Size image_size)
+{
+  if (!measurement.normal_yaw_valid) return false;
+  const int previous_selected = track.target.selected_armor_index();
+  const VehicleUpdateResult result =
+    track.target.update_vehicle(measurement, timestamp, plate, true);
+  if (!result.accepted) {
+    tools::logger()->debug(
+      "[Tracker] vehicle track #{} obs rejected (plate={}, nis={:.2f}, pos_err={:.3f} m)",
+      track.id, plate, result.nis, result.pos_error);
+    return false;
+  }
+
+  track.matched_this_frame = true;
+  track.plate_matched[plate] = true;
+  if (track.type != type) track.type = type;
+  track.last_observed_plate = plate;
+
+  const int observed_priority = priority_of(armor.name);
+  if (observed_priority > 0) {
+    track.armor_name = armor.name;
+    track.priority = observed_priority;
+  } else if (track.priority == kPriorityUnknown) {
+    track.armor_name = armor.name;
+  }
+
+  // 选中板：当前选中板本帧有观测则保持；否则取本帧残差最小的匹配板。
+  const bool was_selected = plate == previous_selected;
+  if (was_selected) track.selected_plate_matched = true;
+  if (was_selected || track.best_matched_plate < 0 || result.pos_error < track.best_match_cost) {
+    track.best_matched_plate = plate;
+    track.best_match_cost = result.pos_error;
+    track.last_armor = armor;
+    track.last_armor.type = type;
+    track.has_armor = true;
+  }
+  track.score = score(track.last_armor, image_size);
+
+  if (!track.counted_this_frame && !track.new_this_frame) {
+    ++track.detect_count;
+    ++track.hits;
+    track.counted_this_frame = true;
+  }
+  track.temp_lost_count = 0;
+  return true;
+}
+
+std::list<Target> Tracker::track_multi_vehicle(
+  const std::list<Armor> & armors, std::chrono::steady_clock::time_point timestamp,
+  cv::Size image_size)
+{
+  const double dt = tools::delta_time(timestamp, last_timestamp_);
+  last_timestamp_ = timestamp;
+  if (!tracks_.empty() && (!std::isfinite(dt) || dt > kMaxDt || dt < 0.0)) {
+    tools::logger()->warn(
+      "[Tracker] invalid/large dt {:.3f}s, reset {} vehicle track(s)", dt, tracks_.size());
+    reset_multi();
+  }
+
+  // 1) 观测：过滤 + 收集候选量测（小/大板 + IPPE 双解 + 主解）。
+  std::vector<VehicleObservation> observations;
+  observations.reserve(armors.size());
+  for (const auto & armor : armors) {
+    if (!is_valid_armor(armor) || !finite_xyz(armor.xyz_in_world)) continue;
+    VehicleObservation obs = make_vehicle_observation(armor);
+    if (obs.measurements.empty()) {
+      tools::logger()->debug("[Tracker] skip armor without valid normal yaw");
+      continue;
+    }
+    observations.push_back(std::move(obs));
+  }
+
+  // 本帧状态清理。
+  for (auto & track : tracks_) {
+    track.target.clear_updated();
+    track.matched_this_frame = false;
+    track.counted_this_frame = false;
+    track.new_this_frame = false;
+    track.selected_plate_matched = false;
+    track.best_matched_plate = -1;
+    track.best_match_cost = std::numeric_limits<double>::infinity();
+    track.plate_matched.fill(false);
+  }
+
+  struct Edge
+  {
+    double cost = 0.0;
+    int track = -1;
+    int obs = -1;
+    int measurement = -1;
+    int plate = -1;
+    ArmorType type = small;
+  };
+  const int existing_track_count = static_cast<int>(tracks_.size());
+  std::vector<Edge> edges;
+
+  // 2) 已有车辆 × 观测 × 候选量测：先按“位置+法向匹配代价”生成候选边。
+  for (int ti = 0; ti < existing_track_count; ++ti) {
+    const Track & track = tracks_[static_cast<std::size_t>(ti)];
+    for (int oi = 0; oi < static_cast<int>(observations.size()); ++oi) {
+      const auto & obs = observations[static_cast<std::size_t>(oi)];
+      for (int mi = 0; mi < static_cast<int>(obs.measurements.size()); ++mi) {
+        const auto & m = obs.measurements[static_cast<std::size_t>(mi)];
+        if (!vehicle_type_allowed(track, m.type)) continue;
+        const PlateMatch match =
+          track.target.match_plate(m, timestamp, vehicle_assoc_dist_, vehicle_max_plate_yaw_error_);
+        if (match.plate < 0) continue;
+        Edge edge;
+        edge.cost = match.cost + (m.type == track.type ? 0.0 : kVehicleTypeMismatchPenalty);
+        edge.track = ti;
+        edge.obs = oi;
+        edge.measurement = mi;
+        edge.plate = match.plate;
+        edge.type = m.type;
+        edges.push_back(edge);
+      }
+    }
+  }
+  std::sort(edges.begin(), edges.end(), [](const Edge & a, const Edge & b) {
+    if (a.cost != b.cost) return a.cost < b.cost;
+    if (a.track != b.track) return a.track < b.track;
+    if (a.obs != b.obs) return a.obs < b.obs;
+    return a.plate < b.plate;
+  });
+
+  std::vector<bool> obs_used(observations.size(), false);
+  for (const auto & edge : edges) {
+    const auto ti = static_cast<std::size_t>(edge.track);
+    const auto oi = static_cast<std::size_t>(edge.obs);
+    if (obs_used[oi]) continue;
+    Track & track = tracks_[ti];
+    if (track.plate_matched[static_cast<std::size_t>(edge.plate)]) continue;
+    const auto & obs = observations[oi];
+    const auto & m = obs.measurements[static_cast<std::size_t>(edge.measurement)];
+    if (apply_vehicle_observation(
+          track, *obs.armor, m, edge.type, edge.plate, timestamp, image_size)) {
+      obs_used[oi] = true;
+    }
+  }
+
+  // 3) 未匹配观测：先尝试挂到已有/新建车辆轨迹的其余板；仍不匹配才建新轨迹。
+  //    这样同一辆车同时露出多块板时不会生成多条幽灵轨迹。
+  for (std::size_t oi = 0; oi < observations.size(); ++oi) {
+    if (obs_used[oi]) continue;
+    const auto & obs = observations[oi];
+
+    struct Candidate
+    {
+      bool valid = false;
+      double cost = 0.0;
+      int track = -1;
+      int measurement = -1;
+      int plate = -1;
+      ArmorType type = small;
+      bool plate_used = false;
+    };
+    Candidate best;
+    for (int ti = 0; ti < static_cast<int>(tracks_.size()); ++ti) {
+      const Track & track = tracks_[static_cast<std::size_t>(ti)];
+      for (int mi = 0; mi < static_cast<int>(obs.measurements.size()); ++mi) {
+        const auto & m = obs.measurements[static_cast<std::size_t>(mi)];
+        if (!vehicle_type_allowed(track, m.type)) continue;
+        const PlateMatch match =
+          track.target.match_plate(m, timestamp, vehicle_assoc_dist_, vehicle_max_plate_yaw_error_);
+        if (match.plate < 0) continue;
+        if (track.plate_matched[static_cast<std::size_t>(match.plate)]) {
+          // 同板重复观测：记录为可挂到该轨迹，但不再更新；优先尝试其他板。
+          if (!best.valid) {
+            best.valid = true;
+            best.cost = match.cost + 1e6;
+            best.track = ti;
+            best.measurement = mi;
+            best.plate = match.plate;
+            best.type = m.type;
+            best.plate_used = true;
+          }
+          continue;
+        }
+        const double cost =
+          match.cost + (m.type == track.type ? 0.0 : kVehicleTypeMismatchPenalty);
+        if (!best.valid || best.plate_used || cost < best.cost) {
+          best.valid = true;
+          best.cost = cost;
+          best.track = ti;
+          best.measurement = mi;
+          best.plate = match.plate;
+          best.type = m.type;
+          best.plate_used = false;
+        }
+      }
+    }
+
+    if (best.valid) {
+      if (!best.plate_used) {
+        Track & track = tracks_[static_cast<std::size_t>(best.track)];
+        const auto & m = obs.measurements[static_cast<std::size_t>(best.measurement)];
+        apply_vehicle_observation(
+          track, *obs.armor, m, best.type, best.plate, timestamp, image_size);
+      }
+      // 已挂到现有车辆（同板重复/NIS 拒绝也视为已归入该车），不再新建幽灵轨迹。
+      obs_used[oi] = true;
+      continue;
+    }
+
+    // 离群抑制：未匹配观测若落在已有车辆中心附近（且没通过门限），更可能是
+    // 误配对/坏 PnP，而不是一辆新车；不要为它生成幽灵 tentative 轨迹。
+    bool near_existing_vehicle = false;
+    for (const auto & track : tracks_) {
+      if (!track.target.initialized()) continue;
+      const cv::Vec3d predicted_center = track.target.predicted_center(timestamp);
+      if (cv::norm(obs.armor->xyz_in_world - predicted_center) < vehicle_new_track_sep_) {
+        near_existing_vehicle = true;
+        break;
+      }
+    }
+    if (near_existing_vehicle) {
+      tools::logger()->debug(
+        "[Tracker] unmatched obs near existing vehicle, drop as outlier (distance={:.2f} m)",
+        obs.armor->distance);
+      obs_used[oi] = true;
+      continue;
+    }
+
+    // 新车辆轨迹：优先用类型先验（未配置时用 detector 主类型）、法向有效的候选初始化。
+    const ArmorType preferred_type =
+      vehicle_type_prior_ >= 0 ? static_cast<ArmorType>(vehicle_type_prior_) : obs.armor->type;
+    int init_mi = -1;
+    for (int mi = 0; mi < static_cast<int>(obs.measurements.size()); ++mi) {
+      const auto & m = obs.measurements[static_cast<std::size_t>(mi)];
+      if (m.type == preferred_type && m.normal_yaw_valid) {
+        init_mi = mi;
+        break;
+      }
+    }
+    if (init_mi < 0 && vehicle_type_prior_ >= 0) {
+      for (int mi = 0; mi < static_cast<int>(obs.measurements.size()); ++mi) {
+        const auto & m = obs.measurements[static_cast<std::size_t>(mi)];
+        if (m.type == obs.armor->type && m.normal_yaw_valid) {
+          init_mi = mi;
+          break;
+        }
+      }
+    }
+    if (init_mi < 0) {
+      for (int mi = 0; mi < static_cast<int>(obs.measurements.size()); ++mi) {
+        if (obs.measurements[static_cast<std::size_t>(mi)].normal_yaw_valid) {
+          init_mi = mi;
+          break;
+        }
+      }
+    }
+    if (init_mi < 0) {
+      obs_used[oi] = true;
+      continue;
+    }
+    const auto & m = obs.measurements[static_cast<std::size_t>(init_mi)];
+    add_vehicle_track(*obs.armor, m, m.type, timestamp, image_size);
+    obs_used[oi] = true;
+  }
+
+  // 4) 生命周期：确认/丢失（时间制）/发散淘汰。
+  std::vector<bool> keep(tracks_.size(), true);
+  for (std::size_t ti = 0; ti < tracks_.size(); ++ti) {
+    Track & track = tracks_[ti];
+    if (track.target.diverged()) {
+      tools::logger()->warn("[Tracker] vehicle track #{} diverged, drop", track.id);
+      keep[ti] = false;
+      continue;
+    }
+    if (track.matched_this_frame) {
+      if (!track.selected_plate_matched && track.best_matched_plate >= 0) {
+        track.target.set_selected_armor_index(track.best_matched_plate);
+      }
+      if (track.state == TrackState::tentative) {
+        if (track.detect_count >= min_detect_count_) {
+          track.state = TrackState::tracking;
+          track.temp_lost_count = 0;
+          log_track_acquired(track);
+        }
+      } else if (track.state == TrackState::temp_lost) {
+        tools::logger()->info(
+          "[Tracker] vehicle track #{} recovered after {} missed frame(s), distance={:.2f} m",
+          track.id, track.temp_lost_count, track.target.distance());
+        track.state = TrackState::tracking;
+        track.temp_lost_count = 0;
+      } else {
+        track.state = TrackState::tracking;
+        track.temp_lost_count = 0;
+      }
+      continue;
+    }
+
+    track.detect_count = 0;
+    if (track.state == TrackState::tentative) {
+      tools::logger()->debug("[Tracker] vehicle track #{} tentative dropped (missed)", track.id);
+      keep[ti] = false;
+      continue;
+    }
+    ++track.temp_lost_count;
+    track.state = TrackState::temp_lost;
+    const double elapsed = tools::delta_time(timestamp, track.target.last_update());
+    if (elapsed > vehicle_lost_timeout_s_) {
+      tools::logger()->info(
+        "[Tracker] vehicle track #{} lost after {} missed frame(s), {:.3f} s", track.id,
+        track.temp_lost_count, elapsed);
+      keep[ti] = false;
+    }
+  }
+
+  std::vector<Track> surviving;
+  surviving.reserve(tracks_.size());
+  for (std::size_t ti = 0; ti < tracks_.size(); ++ti) {
+    if (keep[ti]) surviving.push_back(std::move(tracks_[ti]));
+  }
+  tracks_ = std::move(surviving);
+
+  // 5) 选车 + 输出（与 cv6 3v3 一致：selected 在 front，其余已确认活动轨迹随后）。
+  update_selection();
+
   std::list<Target> targets;
   for (const Track * track : ordered_tracks()) {
     if (track->state == TrackState::tentative) continue;
@@ -736,6 +1263,25 @@ TrackInfo Tracker::make_info(const Track & track) const
   info.score = track.score;
   info.armor = track.last_armor;
   info.target = track.target;
+  info.vehicle = track.vehicle;
+  if (track.vehicle && track.target.vehicle_mode() && track.target.initialized()) {
+    const VehicleState s = track.target.vehicle_state();
+    info.vehicle_center = s.center;
+    info.vehicle_yaw = s.yaw;
+    info.vehicle_yaw_rate = s.yaw_rate;
+    info.vehicle_radius = s.radius;
+    info.vehicle_secondary_radius = s.secondary_radius;
+    info.vehicle_height_offset = s.height_offset;
+    info.armor_count = track.target.armor_count();
+    info.selected_armor = track.target.selected_armor_index();
+    const auto stamp = track.target.last_update();
+    info.armor_centers.reserve(static_cast<std::size_t>(info.armor_count));
+    info.armor_yaws.reserve(static_cast<std::size_t>(info.armor_count));
+    for (int k = 0; k < info.armor_count; ++k) {
+      info.armor_centers.push_back(track.target.predicted_armor_xyz(k, stamp));
+      info.armor_yaws.push_back(track.target.predicted_armor_yaw(k, stamp));
+    }
+  }
   return info;
 }
 

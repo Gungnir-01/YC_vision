@@ -90,6 +90,10 @@ target_link_libraries(unit_test PRIVATE auto_aim io tools ${OpenCV_LIBS} Threads
 target_compile_definitions(unit_test PRIVATE YC_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 yc_enable_warnings(unit_test)
 
+add_executable(solver_pose_test tests/solver_pose_test.cpp)
+target_link_libraries(solver_pose_test PRIVATE auto_aim tools ${OpenCV_LIBS} Threads::Threads)
+yc_enable_warnings(solver_pose_test)
+
 add_executable(pipeline_test tests/pipeline_test.cpp)
 target_link_libraries(pipeline_test PRIVATE auto_aim io tools ${OpenCV_LIBS} Threads::Threads)
 target_compile_definitions(pipeline_test PRIVATE YC_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
@@ -114,6 +118,7 @@ target_link_libraries(wdu_sentry_link_test PRIVATE io tools ${OpenCV_LIBS} Threa
 yc_enable_warnings(wdu_sentry_link_test)
 
 add_test(NAME unit_test COMMAND unit_test)
+add_test(NAME solver_pose_test COMMAND solver_pose_test)
 add_test(NAME pipeline_test COMMAND pipeline_test)
 add_test(NAME camera_rotate_180_test COMMAND camera_rotate_180_test)
 add_test(NAME infantry_mock COMMAND infantry_main configs/infantry.yaml --frames=300 --log-level=warn)
@@ -122,6 +127,7 @@ add_test(NAME wdu_sentry_link_test COMMAND wdu_sentry_link_test)
 add_test(NAME yolo_obb_test COMMAND yolo_obb_test)
 
 set_tests_properties(unit_test PROPERTIES WORKING_DIRECTORY ${PROJECT_SOURCE_DIR} TIMEOUT 60)
+set_tests_properties(solver_pose_test PROPERTIES WORKING_DIRECTORY ${PROJECT_SOURCE_DIR} TIMEOUT 60)
 set_tests_properties(pipeline_test PROPERTIES WORKING_DIRECTORY ${PROJECT_SOURCE_DIR} TIMEOUT 60)
 set_tests_properties(camera_rotate_180_test PROPERTIES WORKING_DIRECTORY ${PROJECT_SOURCE_DIR} TIMEOUT 60)
 set_tests_properties(infantry_mock PROPERTIES WORKING_DIRECTORY ${PROJECT_SOURCE_DIR} TIMEOUT 60)

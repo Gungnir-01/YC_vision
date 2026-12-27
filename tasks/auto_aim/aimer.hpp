@@ -29,6 +29,8 @@ private:
   double yaw_offset_ = 0.0;   // rad
   double pitch_offset_ = 0.0; // rad
   double aim_delay_ = 0.02;   // s
+  bool temp_lost_lead_ = false; // temp_lost 时是否仍做弹道提前量（默认否，防止陈旧速度外推）
+  double max_lead_m_ = 0.8;     // 预测点相对当前瞄准点的最大提前量；<=0 不限制
 
   bool auto_fire_ = true;
   double first_tolerance_ = 0.0;   // rad

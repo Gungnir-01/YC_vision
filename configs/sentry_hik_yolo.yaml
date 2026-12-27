@@ -101,7 +101,7 @@ detector:
   max_armor_ratio: 5.0
   max_side_ratio: 1.5
   max_rectangular_error: 25
-  big_armor_ratio: 3.0
+  big_armor_ratio: 4.0        # 2026-12-27 旋转靶车：白芯长度偏短使 small 的 ratio≈3.0；big 用 4.0 阈值；换曝光/阈值后重调
 
 solver:
   lightbar_length: 0.056
@@ -109,6 +109,7 @@ solver:
   big_armor_width: 0.230
   refine_pnp: true
   max_reprojection_error_px: 20.0
+  pose_variants: true       # small/big × IPPE 双解候选，供 11 维整车关联
 
 tracker:
   battle_mode: 3v3
@@ -118,11 +119,46 @@ tracker:
   accel_noise: 5.0
   measurement_noise: 0.05
   max_speed: 20.0
+  model: vehicle             # cv6 | vehicle；vehicle 当前仅 3v3 生效（回退改 cv6）
+  # ---- 整车 11 维模型（同济思路：旋转中心 + 相位/角速度 + 环半径/几何） ----
+  # 初值待旋转靶车实测标定；l/h 为第二组板相对第一组的半径差/高度差。
+  vehicle:
+    armor_num: 4
+    radius_prior: 0.18
+    radius_min: 0.06
+    radius_max: 0.45
+    secondary_radius_prior: 0.0
+    secondary_radius_max: 0.12
+    height_offset_prior: 0.0
+    height_offset_max: 0.10
+    center_accel_noise: 0.5
+    yaw_accel_noise: 0.5
+    radius_walk: 0.002
+    geometry_walk: 0.001
+    measurement_xy_noise: 0.05
+    measurement_z_noise: 0.05
+    measurement_yaw_noise_deg: 20.0
+    max_speed: 20.0
+    max_yaw_rate: 15.0
+    max_nis: 20.0
+    estimate_secondary_geometry: false
+    yaw_measurement_enabled: true
+    aim_plate_mode: tracked   # tracked | best_facing
+    max_association_dist: 0.45
+    max_plate_yaw_error_deg: 60.0
+    type_consistency: true
+    type_prior: small         # 当前靶车/3v3 步兵等按 small；重装/大板待分类器确认后调整
+    type_lock_hits: 5
+    allow_type_switch: false
+    lost_timeout_s: 0.65
+    new_track_exclusion_dist: 0.80  # 未匹配观测落在已有车辆附近时按离群丢弃，避免幽灵轨迹
 
 aimer:
   yaw_offset: 0.0
   pitch_offset: 0.0
   aim_delay: 0.02
+  temp_lost_lead: false     # temp_lost 期间不用陈旧速度外推；整车环验证后可考虑打开
+  max_lead_m: 0.8           # 预测点相对当前瞄准点的最大提前量（m）；<=0 不限制
   auto_fire: false           # 验证阶段禁止开火；所有验收门通过后再打开
   first_tolerance: 3.0
   second_tolerance: 2.0

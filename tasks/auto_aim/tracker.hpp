@@ -60,6 +60,19 @@ struct TrackInfo
   Armor armor;                              // 最近一次关联到的观测（temp_lost 时保留最后一次）
   Target target;                            // EKF 快照
 
+  // ---- vehicle 11 维模式附加信息（cv6 下保持默认/空） ----
+  bool vehicle = false;
+  cv::Vec3d vehicle_center;
+  double vehicle_yaw = 0.0;
+  double vehicle_yaw_rate = 0.0;
+  double vehicle_radius = 0.0;
+  double vehicle_secondary_radius = 0.0;
+  double vehicle_height_offset = 0.0;
+  int armor_count = 1;
+  int selected_armor = 0;
+  std::vector<cv::Vec3d> armor_centers;  // 各预测板中心（世界系，当前状态）
+  std::vector<double> armor_yaws;        // 各预测板外法向 yaw
+
   double distance() const { return target.initialized() ? target.distance() : 0.0; }
 };
 
@@ -123,6 +136,17 @@ private:
     Armor last_armor;
     bool has_armor = false;
     double score = 0.0;
+
+    // vehicle 模式（3v3 整车轨迹）字段。
+    bool vehicle = false;
+    bool matched_this_frame = false;
+    bool counted_this_frame = false;
+    bool new_this_frame = false;
+    bool selected_plate_matched = false;
+    int best_matched_plate = -1;
+    double best_match_cost = 0.0;
+    int last_observed_plate = -1;
+    std::array<bool, 4> plate_matched{{false, false, false, false}};
   };
 
   static const char * state_name(State state);
@@ -137,6 +161,18 @@ private:
   // ---- 3v3 多目标内部实现 ----
   std::list<Target> track_multi(
     const std::list<Armor> & armors, std::chrono::steady_clock::time_point timestamp,
+    cv::Size image_size);
+  // vehicle 11 维整车轨迹（3v3 多目标）。
+  std::list<Target> track_multi_vehicle(
+    const std::list<Armor> & armors, std::chrono::steady_clock::time_point timestamp,
+    cv::Size image_size);
+  bool vehicle_type_allowed(const Track & track, ArmorType type) const;
+  void add_vehicle_track(
+    const Armor & armor, const VehicleMeasurement & measurement, ArmorType type,
+    std::chrono::steady_clock::time_point timestamp, cv::Size image_size);
+  bool apply_vehicle_observation(
+    Track & track, const Armor & armor, const VehicleMeasurement & measurement,
+    ArmorType type, int plate, std::chrono::steady_clock::time_point timestamp,
     cv::Size image_size);
   void reset_multi();
   int priority_of(ArmorName name) const;
@@ -159,6 +195,18 @@ private:
   State state_ = State::lost;
   std::string battle_mode_ = "1v1";
   bool multi_target_ = false;
+
+  // vehicle 11 维模式（tracker.model: vehicle；当前仅 3v3 生效）。
+  bool vehicle_model_ = false;
+  VehicleParams vehicle_params_;
+  double vehicle_assoc_dist_ = 0.45;         // m
+  double vehicle_max_plate_yaw_error_ = 1.05; // rad
+  bool vehicle_type_consistency_ = true;
+  int vehicle_type_prior_ = -1;  // -1=auto（按 detector 主类型）; 0=big; 1=small
+  int vehicle_type_lock_hits_ = 5;
+  bool vehicle_allow_type_switch_ = false;
+  double vehicle_lost_timeout_s_ = 0.35; // s
+  double vehicle_new_track_sep_ = 0.5;   // m，距已有车辆中心过近的未匹配观测视为离群，不建新轨迹
 
   int min_detect_count_ = 3;
   int max_temp_lost_count_ = 15;

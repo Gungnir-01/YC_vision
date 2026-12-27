@@ -7,12 +7,16 @@
 #include <filesystem>
 #include <fstream>
 #include <list>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
 #include <opencv2/calib3d.hpp>
 
+#include "io/command.hpp"
+#include "io/gimbal.hpp"
+#include "tasks/auto_aim/aimer.hpp"
 #include "tasks/auto_aim/armor.hpp"
 #include "tasks/auto_aim/target.hpp"
 #include "tasks/auto_aim/tracker.hpp"
@@ -136,6 +140,27 @@ void test_configs()
   const auto infantry = tools::load(base + "/configs/infantry.yaml");
   CHECK(infantry["gimbal"]["protocol"].as<std::string>() == "sp");
   CHECK(infantry["tracker"]["battle_mode"].as<std::string>() == "1v1");
+  // 1v1 仍走 legacy cv6，避免把整车模型误用于单目标/步兵。
+  CHECK(tools::read<std::string>(infantry["tracker"], "model", "cv6") == "cv6");
+
+  // 3v3 哨兵实车配置默认启用 11 维整车模型与位姿候选（可回退 cv6）。
+  for (const auto & name :
+       {std::string("sentry_hik.yaml"), std::string("sentry_hik_yolo.yaml"),
+        std::string("sentry_hik_yolo_pretrain.yaml")}) {
+    const auto sentry = tools::load(base + "/configs/" + name);
+    CHECK(tools::read<std::string>(sentry["tracker"], "model", "cv6") == "vehicle");
+    const auto vehicle = sentry["tracker"]["vehicle"];
+    CHECK(tools::read<int>(vehicle, "armor_num", 0) == 4);
+    CHECK(tools::read<std::string>(vehicle, "type_prior", "auto") == "small");
+    CHECK(tools::read<double>(vehicle, "measurement_xy_noise", 0.0) > 0.0);
+    CHECK(tools::read<double>(vehicle, "max_nis", 0.0) > 9.0);
+    CHECK(tools::read<double>(vehicle, "lost_timeout_s", 0.0) >= 0.6);
+    CHECK(tools::read<double>(vehicle, "new_track_exclusion_dist", 0.0) > 0.0);
+    CHECK(tools::read<bool>(sentry["solver"], "pose_variants", false));
+    CHECK(!tools::read<bool>(sentry["aimer"], "temp_lost_lead", true));
+    CHECK(tools::read<double>(sentry["aimer"], "max_lead_m", 0.0) > 0.0);
+    CHECK(!tools::read<bool>(sentry["aimer"], "auto_fire", true));
+  }
 
   for (const auto & name : {std::string("sentry.yaml"), std::string("sentry_hik.yaml")}) {
     const auto sentry = tools::load(base + "/configs/" + name);
@@ -145,6 +170,10 @@ void test_configs()
     CHECK(sentry["gimbal"]["angle_mode"].as<std::string>() == "relative");
     CHECK(sentry["gimbal"]["link_timeout_ms"].as<int>() == 500);
     CHECK(sentry["imu"]["name"].as<std::string>() == "seasky");
+    // Mock 配置保持 legacy cv6；实车 sentry_hik.yaml 才启用 vehicle。
+    if (name == "sentry.yaml") {
+      CHECK(tools::read<std::string>(sentry["tracker"], "model", "cv6") == "cv6");
+    }
     const auto R_gi = sentry["transform"]["R_gimbal2imubody"].as<std::vector<double>>();
     CHECK(R_gi.size() == 9);
     if (R_gi.size() == 9) {
@@ -712,6 +741,120 @@ const auto_aim::TrackInfo * track_info_by_name(
     if (info.name == name) return &info;
   }
   return nullptr;
+}
+
+// ---- vehicle 11 维整车模型测试辅助 ----
+std::string tracker_vehicle_test_yaml(
+  int min_detect_count = 3, int max_temp_lost_count = 15, double lost_timeout_s = 0.35,
+  double yaw_accel_noise = 3.0, double measurement_yaw_noise_deg = 12.0)
+{
+  std::string text;
+  text += "enemy_color: blue\n";
+  text += "tracker:\n";
+  text += "  battle_mode: 3v3\n";
+  text += "  model: vehicle\n";
+  text += "  min_detect_count: " + std::to_string(min_detect_count) + "\n";
+  text += "  max_temp_lost_count: " + std::to_string(max_temp_lost_count) + "\n";
+  text += "  association_radius: 1.0\n";
+  text += "  association_max_margin: 1.0\n";
+  text += "  accel_noise: 5.0\n";
+  text += "  measurement_noise: 0.05\n";
+  text += "  max_speed: 20.0\n";
+  text += "  target_priority:\n";
+  text += "    infantry: [two, three, four, five]\n";
+  text += "    sentry: [sentry]\n";
+  text += "    heavy: [one]\n";
+  text += "  vehicle:\n";
+  text += "    armor_num: 4\n";
+  text += "    radius_prior: 0.18\n";
+  text += "    radius_min: 0.06\n";
+  text += "    radius_max: 0.45\n";
+  text += "    secondary_radius_max: 0.12\n";
+  text += "    height_offset_max: 0.10\n";
+  text += "    center_accel_noise: 3.0\n";
+  text += "    yaw_accel_noise: " + std::to_string(yaw_accel_noise) + "\n";
+  text += "    radius_walk: 0.002\n";
+  text += "    measurement_xy_noise: 0.03\n";
+  text += "    measurement_z_noise: 0.03\n";
+  text += "    measurement_yaw_noise_deg: " + std::to_string(measurement_yaw_noise_deg) + "\n";
+  text += "    max_association_dist: 0.45\n";
+  text += "    max_plate_yaw_error_deg: 60.0\n";
+  text += "    max_nis: 9.0\n";
+  text += "    estimate_secondary_geometry: false\n";
+  text += "    aim_plate_mode: tracked\n";
+  text += "    type_consistency: true\n";
+  text += "    type_prior: small\n";
+  text += "    type_lock_hits: 5\n";
+  text += "    allow_type_switch: false\n";
+  text += "    lost_timeout_s: " + std::to_string(lost_timeout_s) + "\n";
+  text += "    new_track_exclusion_dist: 0.50\n";
+  return text;
+}
+
+// 生成 4 板旋转环上第 k 块板（k=0..3）的合成观测。
+// reported_type 可模拟 detector 的 big/small 误判；include_variants 模拟 Solver
+// 提供的 small/big 候选（主解 + 镜像/另一尺寸解）；big 候选按 230/135 尺度放大。
+auto_aim::Armor ring_armor(
+  const cv::Vec3d & center, double radius, double phase, int k,
+  auto_aim::ArmorType reported_type = auto_aim::small, bool include_variants = false)
+{
+  const double yaw = tools::limit_rad(phase + k * CV_PI / 2.0);
+  const cv::Vec3d p(
+    center[0] + radius * std::cos(yaw), center[1] + radius * std::sin(yaw), center[2]);
+  constexpr double kBigScale = 0.230 / 0.135;
+  const cv::Vec3d p_big = p * kBigScale;
+
+  auto make_pose = [&](auto_aim::ArmorType type, const cv::Vec3d & xyz) {
+    auto_aim::ArmorPose pose;
+    pose.type = type;
+    pose.valid = true;
+    pose.reprojection_error = 0.5;
+    pose.xyz_in_world = xyz;
+    pose.xyz_in_gimbal = xyz;
+    pose.ypr_in_world = {tools::limit_rad(yaw - CV_PI), 0.0, 0.0};
+    pose.ypr_in_gimbal = pose.ypr_in_world;
+    pose.normal_yaw_in_world = yaw;
+    pose.distance = cv::norm(xyz);
+    return pose;
+  };
+
+  auto_aim::Armor armor;
+  armor.solved = true;
+  armor.color = auto_aim::blue;
+  armor.center = {720.0f, 540.0f};
+  armor.normal_yaw_in_world = yaw;
+  armor.normal_yaw_valid = true;
+  armor.ypr_in_world = {tools::limit_rad(yaw - CV_PI), 0.0, 0.0};
+  armor.ypr_in_gimbal = armor.ypr_in_world;
+  if (reported_type == auto_aim::big) {
+    armor.type = auto_aim::big;
+    armor.xyz_in_world = p_big;
+    armor.xyz_in_gimbal = p_big;
+  } else {
+    armor.type = auto_aim::small;
+    armor.xyz_in_world = p;
+    armor.xyz_in_gimbal = p;
+  }
+  armor.distance = cv::norm(armor.xyz_in_gimbal);
+  if (include_variants) {
+    auto small_pose = make_pose(auto_aim::small, p);
+    small_pose.is_primary = reported_type == auto_aim::small;
+    auto big_pose = make_pose(auto_aim::big, p_big);
+    big_pose.is_primary = reported_type == auto_aim::big;
+    armor.pose_variants.push_back(small_pose);
+    armor.pose_variants.push_back(big_pose);
+  }
+  return armor;
+}
+
+// 目标旋转环上某板的可见性（外法向朝云台原点为正）。
+double ring_visibility(const cv::Vec3d & center, double radius, double yaw)
+{
+  const cv::Vec3d p(center[0] + radius * std::cos(yaw), center[1] + radius * std::sin(yaw), center[2]);
+  const double vx = -p[0], vy = -p[1];
+  const double norm = std::hypot(vx, vy);
+  if (norm < 1e-6) return 0.0;
+  return (std::cos(yaw) * vx + std::sin(yaw) * vy) / norm;
 }
 
 // 代码内置默认映射（yaml 未写 tracker.target_priority 时生效）：
@@ -1830,6 +1973,302 @@ void test_tracker_priority_config_override()
     CHECK(divergence_tracker.state() == "tracking");
   }
 }
+// ============================================================================
+// Aimer：temp_lost 期间默认不做陈旧速度外推（保持 last_update 瞄准点）；
+// 显式打开 temp_lost_lead 时才允许继续预测。用 sentry_hik.yaml 的 Aimer/车辆配置。
+// ============================================================================
+void test_aimer_temp_lost_hold()
+{
+  tools::logger()->set_level(tools::LogLevel::warn);
+  const std::string config_path = std::string(YC_SOURCE_DIR) + "/configs/sentry_hik.yaml";
+  auto_aim::Transform transform(config_path);
+  transform.set_gimbal_angles(0.0, 0.0);
+  io::GimbalState state;
+  state.bullet_speed = 25.0;
+
+  const double radius = 0.18;
+  const double w = 2.5;
+  const double phase0 = CV_PI;
+  const cv::Vec3d center0(4.0, 0.0, 0.2);
+  const cv::Vec3d velocity(0.0, 1.5, 0.0);  // 横向平移，制造 >max_lead 的陈旧外推
+  auto_aim::VehicleParams vp;
+  vp.aim_plate_mode = auto_aim::AimPlateMode::tracked;
+  auto_aim::Target target(vp);
+
+  const auto now = SteadyClock::now();
+  const auto t0 = now - std::chrono::milliseconds(1800);
+  const auto frame_dt = std::chrono::milliseconds(25);
+  auto last = t0;
+  for (int i = 0; i < 40; ++i) {
+    const auto ts = t0 + frame_dt * i;
+    const double rel = std::chrono::duration<double>(ts - t0).count();
+    const cv::Vec3d center = center0 + velocity * rel;
+    const double phase = phase0 + w * rel;
+    int best_k = 0;
+    double best_vis = -2.0;
+    for (int k = 0; k < 4; ++k) {
+      const double vis = ring_visibility(center, radius, phase + k * CV_PI / 2.0);
+      if (vis > best_vis) {
+        best_vis = vis;
+        best_k = k;
+      }
+    }
+    const auto armor = ring_armor(center, radius, phase, best_k);
+    auto_aim::VehicleMeasurement m;
+    m.xyz_in_world = armor.xyz_in_world;
+    m.normal_yaw_in_world = armor.normal_yaw_in_world;
+    m.normal_yaw_valid = armor.normal_yaw_valid;
+    m.type = armor.type;
+    if (i == 0) {
+      CHECK(target.init_vehicle(m, ts, best_k));
+    } else {
+      const auto match =
+        target.match_plate(m, ts, 0.45, tools::deg2rad(60.0));
+      CHECK(match.plate >= 0);
+      if (match.plate >= 0) {
+        const auto updated = target.update_vehicle(m, ts, match.plate, true);
+        CHECK(updated.accepted);
+      }
+    }
+    last = ts;
+  }
+  CHECK(target.vehicle_mode());
+  CHECK(target.vehicle_state().yaw_rate > 1.5);
+  CHECK(target.last_update() == last);
+  target.clear_updated();
+  CHECK(!target.updated());
+
+  const auto held = target.predicted_aim_xyz(target.last_update());
+  const double held_yaw = std::atan2(held[1], held[0]);
+  const auto extrap = target.predicted_aim_xyz(SteadyClock::now());
+  const double extrap_yaw = std::atan2(extrap[1], extrap[0]);
+  const double held_vs_extrap = std::abs(tools::limit_rad(extrap_yaw - held_yaw));
+  CHECK(held_vs_extrap > 0.10);
+  CHECK(cv::norm(extrap - held) > 0.8);
+
+  // 默认 temp_lost_lead=false：命令保持 last_update 瞄准点，不随陈旧 EKF 速度外推。
+  auto_aim::Aimer aimer(config_path);
+  const io::Command held_cmd = aimer.aim({target}, state, transform);
+  CHECK(held_cmd.control);
+  CHECK(!held_cmd.fire);
+  CHECK(std::abs(tools::limit_rad(held_cmd.yaw - held_yaw)) < 0.08);
+  CHECK(std::abs(tools::limit_rad(held_cmd.yaw - extrap_yaw)) > 0.10);
+
+  // 显式打开 temp_lost_lead=true：命令应朝外推方向移动（仍受 max_lead 限幅、禁火）。
+  std::ifstream in(config_path);
+  std::stringstream buffer;
+  buffer << in.rdbuf();
+  std::string yaml = buffer.str();
+  const std::string key = "temp_lost_lead: false";
+  const auto pos = yaml.find(key);
+  CHECK(pos != std::string::npos);
+  if (pos != std::string::npos) {
+    yaml.replace(pos, key.size(), "temp_lost_lead: true");
+    TempTrackerConfig temp("aimer_temp_lost_lead", yaml);
+    CHECK(temp.ok);
+    auto_aim::Aimer lead_aimer(temp.path.string());
+    const io::Command lead_cmd = lead_aimer.aim({target}, state, transform);
+    CHECK(lead_cmd.control);
+    CHECK(!lead_cmd.fire);
+    CHECK(std::abs(tools::limit_rad(lead_cmd.yaw - held_yaw)) > 0.08);
+  }
+}
+
+// ============================================================================
+// vehicle 11 维整车模型：旋转环跟踪 / 类型候选 / 多板同帧 / 遮挡恢复
+// ============================================================================
+void test_tracker_vehicle_ring_convergence()
+{
+  tools::logger()->set_level(tools::LogLevel::warn);
+  const double fps = 40.0;
+  const double radius = 0.18;
+  const double w = 2.5;
+  const double phase0 = CV_PI;  // 近侧板外法向朝 -x（指向相机/云台原点）
+  const cv::Vec3d center0(2.0, 0.0, 0.2);
+  const cv::Vec3d center_vel(0.5, -0.3, 0.0);
+  const auto frame_dt = std::chrono::microseconds(static_cast<int>(1e6 / fps));
+
+  auto run = [&](const cv::Vec3d & velocity, const char * name) {
+    TempTrackerConfig config(name, tracker_vehicle_test_yaml());
+    CHECK(config.ok);
+    auto_aim::Tracker tracker(config.path.string());
+    auto t = SteadyClock::now();
+    std::list<auto_aim::Target> targets;
+    const int frames = static_cast<int>(fps * 4.0);
+    for (int i = 0; i < frames; ++i) {
+      const double ts = static_cast<double>(i) / fps;
+      const cv::Vec3d center = center0 + velocity * ts;
+      const double phase = phase0 + w * ts;
+      int best_k = 0;
+      double best_vis = -2.0;
+      for (int k = 0; k < 4; ++k) {
+        const double vis = ring_visibility(center, radius, phase + k * CV_PI / 2.0);
+        if (vis > best_vis) {
+          best_vis = vis;
+          best_k = k;
+        }
+      }
+      targets = tracker.track(
+        {ring_armor(center, radius, phase, best_k)}, t, kTrackerImageSize);
+      t += frame_dt;
+    }
+    const auto infos = tracker.tracks();
+    CHECK(infos.size() == 1);
+    if (infos.size() != 1) return;
+    const auto & ti = infos.front();
+    CHECK(ti.vehicle);
+    CHECK(ti.state == "tracking");
+    CHECK(ti.armor_count == 4);
+    CHECK(ti.armor_centers.size() == 4);
+    CHECK(ti.selected_armor >= 0 && ti.selected_armor < 4);
+    CHECK_NEAR(ti.vehicle_yaw_rate, w, 0.25);
+    CHECK_NEAR(ti.vehicle_radius, radius, 0.02);
+    CHECK_NEAR(ti.vehicle_center[0], center0[0] + velocity[0] * 4.0, 0.08);
+    CHECK_NEAR(ti.vehicle_center[1], center0[1] + velocity[1] * 4.0, 0.08);
+    CHECK_NEAR(ti.vehicle_center[2], center0[2], 0.05);
+    if (cv::norm(velocity) > 0.1) {
+      CHECK_NEAR(ti.target.vehicle_velocity()[0], velocity[0], 0.2);
+      CHECK_NEAR(ti.target.vehicle_velocity()[1], velocity[1], 0.2);
+    }
+    CHECK(targets.size() == 1);
+    if (!targets.empty()) {
+      const double dt = 0.1;
+      const double future_phase = phase0 + w * 4.0 + w * dt;
+      const int k = ti.selected_armor;
+      const double yaw = future_phase + k * CV_PI / 2.0;
+      const cv::Vec3d c_future = center0 + velocity * (4.0 + dt);
+      const cv::Vec3d true_p(
+        c_future[0] + radius * std::cos(yaw), c_future[1] + radius * std::sin(yaw),
+        c_future[2]);
+      const cv::Vec3d pred = targets.front().predicted_xyz(t + std::chrono::milliseconds(100));
+      CHECK(cv::norm(pred - true_p) < 0.04);
+    }
+  };
+
+  run(cv::Vec3d(0.0, 0.0, 0.0), "vehicle_ring_static_center");
+  run(center_vel, "vehicle_ring_moving_center");
+}
+
+void test_tracker_vehicle_type_candidates()
+{
+  tools::logger()->set_level(tools::LogLevel::warn);
+  const double fps = 40.0;
+  const double radius = 0.18;
+  const double w = -2.5;  // 反向自转，验证 w 符号
+  const double phase0 = CV_PI;
+  const cv::Vec3d center(2.0, 0.0, 0.2);
+  const auto frame_dt = std::chrono::microseconds(static_cast<int>(1e6 / fps));
+
+  TempTrackerConfig config("vehicle_type_variants", tracker_vehicle_test_yaml());
+  CHECK(config.ok);
+  auto_aim::Tracker tracker(config.path.string());
+  auto t = SteadyClock::now();
+  std::list<auto_aim::Target> targets;
+  const int frames = static_cast<int>(fps * 3.5);
+  for (int i = 0; i < frames; ++i) {
+    const double ts = static_cast<double>(i) / fps;
+    const double phase = phase0 + w * ts;
+    int best_k = 0;
+    double best_vis = -2.0;
+    for (int k = 0; k < 4; ++k) {
+      const double vis = ring_visibility(center, radius, phase + k * CV_PI / 2.0);
+      if (vis > best_vis) {
+        best_vis = vis;
+        best_k = k;
+      }
+    }
+    // 前 20 帧 detector 正常；之后隔帧误报 big（主解尺度也被放大），但 Solver 候选里
+    // 同时带正确 small 解，Tracker 应靠类型一致性/候选继续用 small 解，不拆出幽灵轨迹。
+    const auto reported = (i < 20 || i % 2 == 0) ? auto_aim::small : auto_aim::big;
+    targets = tracker.track(
+      {ring_armor(center, radius, phase, best_k, reported, true)}, t, kTrackerImageSize);
+    t += frame_dt;
+  }
+  const auto infos = tracker.tracks();
+  CHECK(infos.size() == 1);
+  if (infos.size() != 1) return;
+  const auto & ti = infos.front();
+  CHECK(ti.state == "tracking");
+  CHECK(ti.armor_type == auto_aim::small);
+  CHECK_NEAR(ti.vehicle_yaw_rate, w, 0.3);
+  CHECK_NEAR(ti.vehicle_radius, radius, 0.02);
+  CHECK_NEAR(ti.vehicle_center[0], center[0], 0.06);
+  CHECK(ti.target.distance() < 2.2);
+  CHECK(targets.size() == 1);
+}
+
+void test_tracker_vehicle_multiplate_and_occlusion()
+{
+  tools::logger()->set_level(tools::LogLevel::warn);
+  const double fps = 40.0;
+  const double radius = 0.18;
+  const double w = 2.5;
+  const double phase0 = CV_PI;
+  const cv::Vec3d center(2.0, 0.0, 0.2);
+  const auto frame_dt = std::chrono::microseconds(static_cast<int>(1e6 / fps));
+
+  TempTrackerConfig config("vehicle_occlusion", tracker_vehicle_test_yaml(3, 15, 0.35));
+  CHECK(config.ok);
+  auto_aim::Tracker tracker(config.path.string());
+  auto t = SteadyClock::now();
+
+  auto visible_armors = [&](double ts, int count) {
+    const double phase = phase0 + w * ts;
+    std::vector<std::pair<double, int>> ranked;
+    for (int k = 0; k < 4; ++k) {
+      ranked.emplace_back(ring_visibility(center, radius, phase + k * CV_PI / 2.0), k);
+    }
+    std::sort(ranked.begin(), ranked.end(), [](const auto & a, const auto & b) {
+      return a.first > b.first;
+    });
+    std::list<auto_aim::Armor> armors;
+    for (int j = 0; j < count && j < static_cast<int>(ranked.size()); ++j) {
+      armors.push_back(ring_armor(center, radius, phase, ranked[static_cast<std::size_t>(j)].second));
+    }
+    return armors;
+  };
+
+  std::list<auto_aim::Target> targets;
+  for (int i = 0; i < 80; ++i) {
+    targets = tracker.track(visible_armors(i / fps, 2), t, kTrackerImageSize);
+    t += frame_dt;
+  }
+  // 两板同时可见也必须合并为一条车辆轨迹。
+  CHECK(tracker.track_count() == 1);
+  CHECK(targets.size() == 1);
+  const int track_id = tracker.selected_track_id();
+  CHECK(track_id >= 0);
+  CHECK(tracker.state() == "tracking");
+
+  // 短遮挡：5 帧（0.125 s）内保持 temp_lost、不再 updated，但同一 track 保留。
+  for (int i = 0; i < 5; ++i) {
+    targets = tracker.track({}, t, kTrackerImageSize);
+    t += frame_dt;
+  }
+  CHECK(tracker.track_count() == 1);
+  CHECK(tracker.selected_track_id() == track_id);
+  CHECK(tracker.state() == "temp_lost");
+  CHECK(targets.size() == 1);
+  if (!targets.empty()) CHECK(!targets.front().updated());
+
+  // 恢复：同一 track 恢复 tracking。
+  for (int i = 0; i < 10; ++i) {
+    targets = tracker.track(visible_armors(4.0 + i / fps, 1), t, kTrackerImageSize);
+    t += frame_dt;
+  }
+  CHECK(tracker.track_count() == 1);
+  CHECK(tracker.selected_track_id() == track_id);
+  CHECK(tracker.state() == "tracking");
+
+  // 长遮挡：超过 lost_timeout_s=0.35 s（约 15 帧）后删除轨迹。
+  for (int i = 0; i < 20; ++i) {
+    targets = tracker.track({}, t, kTrackerImageSize);
+    t += frame_dt;
+  }
+  CHECK(targets.empty());
+  CHECK(tracker.track_count() == 0);
+  CHECK(tracker.state() == "lost");
+}
 }  // namespace
 
 int main()
@@ -1858,6 +2297,10 @@ int main()
   test_tracker_3v3_dt_reset();
   test_tracker_1v1_single_target();
   test_tracker_priority_config_override();
+  test_aimer_temp_lost_hold();
+  test_tracker_vehicle_ring_convergence();
+  test_tracker_vehicle_type_candidates();
+  test_tracker_vehicle_multiplate_and_occlusion();
 
   if (failures == 0) {
     std::printf("=== unit_test PASS ===\n");

@@ -13,6 +13,7 @@ RoboMaster 第一年视觉系统（步兵 + 哨兵共用一套代码）。
 > - [代码阅读指南](<docs/代码阅读指南.md>)：按顺序理解检测/解算/跟踪/瞄准
 > - [弹道模型与空气阻力](<docs/弹道模型与空气阻力.md>)：线性阻力公式、k 标定、测试与后续升级
 > - [待改进与精度提升](<docs/待改进与精度提升.md>)：量化指标、P0/P1/P2 路线
+> - [整车 11 维模型与旋转目标跟踪](<docs/整车11维模型与旋转目标跟踪.md>)：哨兵 3v3 旋转靶车 yaw 反向偏转的根因、11 维模型/法向约定/关联/EKF/temp_lost 安全、离线验收与实车步骤
 > - [MVS SDK 安装指南](<docs/MVS_SDK安装指南.md>)：海康相机环境从零安装与排查
 > - [VM 相机开发环境](<docs/VM相机开发环境.md>)：暂时没有比赛上位机时，用 VMware Ubuntu 24.04 临时接相机采数据
 > - [YOLO 装甲板检测插件](<docs/YOLO插件训练与部署.md>)：MobileNetV3-Small + YOLOv8-OBB、训练/导出、OpenVINO 部署与低照度相机配置
@@ -117,11 +118,11 @@ tasks/auto_aim/        功能层： 识别器/分类器/估计器/决策器/坐�
   traditional_detector.* 传统二值化检测：灯条 -> 配对装甲板
   yolo_detector.*      OpenVINO YOLO-OBB 检测插件（MNV3-Small 主干）
   yolo_obb.*           letterbox、OBB 解码、NMS、四角点排序
-  solver.*             solvePnP + 重投影误差 + 相机/云台/世界坐标
+  solver.*             solvePnP + 重投影误差 + 相机/云台/世界坐标；小车/大板位姿候选 + 板外法向 yaw
   transform.*          坐标变换（步兵云台角 / 哨兵 IMU 四元数）
-  target.*             世界系 6 维匀速 EKF
-  tracker.*            1v1 单目标状态机 + 3v3 多目标轨迹/优先级选目标
-  aimer.*              决策器：提前量、线性阻力弹道、开火判定
+  target.*             世界系 6 维单板 EKF（cv6，1v1/回退）+ 11 维整车模型（vehicle，3v3）
+  tracker.*            1v1 单目标状态机 + 3v3 多目标轨迹/优先级选目标；3v3 可切 vehicle 整车环关联
+  aimer.*              决策器：提前量、线性阻力弹道、开火判定；temp_lost 提前量保护
 io/                    硬件抽象层
   camera.*             采集线程 + 丢旧留新队列
   mock_camera.*        合成装甲板画面
@@ -147,7 +148,7 @@ tools/calibration/     相机内参标定：make_charuco_board.py / calibrate_ca
 training/armor_obb/    YOLO-OBB 训练套件（MNV3-Small 模型定义 / train / export / 数据检查 / 公开数据转换；仅训练机需要 PyTorch）
 configs/               infantry.yaml / infantry_hik.yaml / sentry.yaml / sentry_hik.yaml / sentry_hik_yolo.yaml
 docs/                  相机内参标定 / 相机外参标定 / 打磨 SOP / 无相机行动 / 代码阅读 / 精度提升 / MVS SDK / VM 相机环境 / WDU 联调 / YOLO 插件
-tests/                 unit_test / pipeline_test / camera_rotate_180_test / wdu_sentry_link_test / detector_video_test / yolo_obb_test / auto_aim_offline_test / camera_record_test / camera_snapshot_test / visualize_video
+tests/                 unit_test / solver_pose_test / pipeline_test / camera_rotate_180_test / wdu_sentry_link_test / detector_video_test / yolo_obb_test / auto_aim_offline_test / camera_record_test / camera_snapshot_test / visualize_video
 docs/                  精度提升与待改进文档
 scripts/check_env.sh   环境检查
 .vscode/               VS Code C/C++ IntelliSense 配置
@@ -238,16 +239,18 @@ scripts/check_env.sh   环境检查
 | `enemy_color` | `blue` / `red`，Tracker 只跟踪敌方颜色 |
 | `camera` | `name: mock|usb|hikrobot|mindvision`、`rotate_180`（相机倒置安装；见「相机倒置安装」）、`usb.*`、`hikrobot.*`、`mock.*`；低照度实测见 `sentry_hik_yolo.yaml` 的 40 fps / 16 ms / 12 dB |
 | `transform` | 相机内参、畸变（`rotate_180=true` 时对应旋转后的正立画面）、`R_camera2gimbal`、`t_camera2gimbal`、`R_gimbal2imubody` |
-| `detector` | `backend: traditional|yolo`；traditional 使用二值化阈值、灯条/装甲板几何阈值、大小板比例阈值；yolo 使用 `detector.yolo.*`（模型、输入尺寸、类别、阈值、NMS、线程） |
-| `solver` | 灯条长度、大小板宽度、`refine_pnp`、`max_reprojection_error_px` |
-| `tracker` | 敌方颜色、`min_detect_count`、`max_temp_lost_count`、关联半径、`association_max_margin`、EKF 噪声、`battle_mode`（1v1/3v3）；3v3 可用 `target_priority.{infantry,sentry,heavy}` 配置 `ArmorName` 到兵种优先级的映射 |
-| `aimer` | yaw/pitch 偏移、`aim_delay`、`auto_fire`、容差、`air_resistance_k`、`air_temperature_c`、`air_pressure_kpa`、参考温压 |
+| `detector` | `backend: traditional|yolo`；traditional 使用二值化阈值、灯条/装甲板几何阈值、大小板比例阈值（`big_armor_ratio`）；yolo 使用 `detector.yolo.*`（模型、输入尺寸、类别、阈值、NMS、线程） |
+| `solver` | 灯条长度、大小板宽度、`refine_pnp`、`max_reprojection_error_px`、`pose_variants`（small/big × IPPE 双解候选，供整车关联） |
+| `tracker` | 敌方颜色、`min_detect_count`、`max_temp_lost_count`、关联半径、`association_max_margin`、EKF 噪声、`battle_mode`（1v1/3v3）、`model: cv6|vehicle`；3v3 可用 `target_priority.{infantry,sentry,heavy}` 配置 `ArmorName` 到兵种优先级的映射；`vehicle.*` 为 11 维整车模型参数（`armor_num`、环半径先验/范围、关联门限、`type_prior`、`max_nis`、`lost_timeout_s`、`new_track_exclusion_dist` 等） |
+| `aimer` | yaw/pitch 偏移、`aim_delay`、`auto_fire`、容差、`temp_lost_lead`（默认 false）、`max_lead_m`、`air_resistance_k`、`air_temperature_c`、`air_pressure_kpa`、参考温压 |
 | `gimbal` | `mock`、`protocol: sp|seasky`、串口、波特率、`angle_mode`、`link_timeout_ms`、Mock 弹速 |
 | `imu` | `name: seasky|dm|mock`（哨兵默认 seasky）、达妙串口、波特率、Mock 旋转速度 |
 | `runtime` | 可选；`opencv_threads` 限制 OpenCV 线程数，避免和 OpenVINO 推理抢核 |
 | `debug` | `show`、`log_level`、`max_frames`、`log_interval` |
 
 > **3v3 多目标**：`tracker.battle_mode: 3v3`（哨兵配置）启用多轨迹跟踪与优先级选目标：步兵 > 哨兵 > 重装；优先级用 `tracker.target_priority.{infantry,sentry,heavy}` 配置 `ArmorName` 映射（当前代码默认 `infantry=[two,three,four,five]`、`sentry=[sentry]`、`heavy=[one]`，待赛项确认后按实际号数/图标调整）。同优先级保持当前锁定（滞回），仅当前目标丢失或更高优先级目标确认后切换；`1v1`（步兵）仍走原单目标逻辑。调试窗口在 3v3 下用蓝框显示其余被跟踪目标（`TRACK #id`），绿框仍为选中目标，HUD 显示 `tracks` 与选中目标编号/兵种；日志新增 `tracks`/`selected`。
+>
+> **11 维整车模型（哨兵 3v3，2026-12-27）**：`tracker.model: vehicle` 时，3v3 路径把 4 块装甲板作为同一个旋转环整体跟踪：状态 `[x,vx,y,vy,z,vz,a,w,r,l,h]`，支持换板关联、法向/位置/NIS 门限、类型先验与离群抑制；`solver.pose_variants: true` 提供 small/big 候选；`aimer.temp_lost_lead: false` + `max_lead_m` 防止 temp_lost 陈旧速度外推造成 yaw 尖峰。`sentry_test.yaml` / `sentry_hik*.yaml` 已启用；`configs/sentry.yaml`（Mock）与 `configs/infantry.yaml` 保持 `cv6`。原理、参数、已知局限（当前 `type_prior: small`、检测器阈值/跨板误配）与实车步骤见 [整车 11 维模型与旋转目标跟踪](<docs/整车11维模型与旋转目标跟踪.md>)。
 
 ### YOLO-OBB 检测后端
 
@@ -391,9 +394,9 @@ camera:
 ## 5. 日志、调试与降级
 
 - 日志同时写控制台和 `logs/YYYY-MM-DD_HH-MM-SS.log`；可用 `YC_LOG_DIR` 指定目录。
-- 默认 1 秒一条摘要：fps、帧数、装甲板数、平均重投影、目标状态、距离、命令角、fire、采集延迟。
+- 默认 1 秒一条摘要：fps、帧数、装甲板数、平均重投影、目标状态、距离、命令角、fire、采集延迟；若选中轨迹为 vehicle 模式，末尾追加 `veh=(x,y,z) w=... r=... plate=k/N`。
 - `--display` 或 `debug.show: true` 打开实时调试窗口（需要 DISPLAY/WSLg），显示相机画面与锁定目标，详见下面「实时调试窗口」。
-- 目标丢失：Tracker 进入 `temp_lost` 时仍可用预测继续控制，但 `updated=false` 时禁止开火；超过 `max_temp_lost_count` 后发送不控制，下位机回手动。
+- 目标丢失：Tracker 进入 `temp_lost` 时仍可用预测继续控制，但 `updated=false` 时禁止开火；超过 `temp_lost` 超时/`max_temp_lost_count` 后发送不控制，下位机回手动。默认 `aimer.temp_lost_lead: false`：temp_lost 期间瞄准点保持在最后一次有效更新，**不再**按陈旧 EKF 速度外推；`max_lead_m` 限制预测点相对当前瞄准点的最大提前量（防止坏关联造成 yaw 尖峰）。
 - 相机 2 秒无帧、串口错误、IMU 无数据都会限频告警，主循环不因单次错误崩溃。
 - **Mock 云台状态是静态的**（不模拟低层动力学），所以 Mock 下只有目标接近云台中心时 `fire` 才为 true；这用于验证决策逻辑，不代表实车跟随效果。
 - Mock 目标自身有横向和垂直正弦运动（±0.45 m / ±0.2 m），静态云台下 1 Hz 摘要经常刚好落在“命令角超过 2°/3° 容差”的时刻，所以日志里看到 `fire=false` 是正常的；`pipeline_test` 已经断言过 fire 能触发。
@@ -417,7 +420,8 @@ camera:
 - **细黄框**：所有已解算的候选装甲板；
 - **粗绿框 + `LOCKED`**：当前锁定目标（`tracking`），含大小板类型与距离；
 - **粗橙框 + `TEMP LOST`**：短暂丢失时保留的最后锁定位置；
-- **顶部 HUD**：`SENTRY/INFANTRY | mode | FPS | latency | armors`，第二行 `TARGET: tracking/temp_lost/lost | dist | yaw | pitch | fire`；
+- **顶部 HUD**：`SENTRY/INFANTRY | mode | FPS | latency | armors`，第二行 `TARGET: tracking/temp_lost/lost | dist | yaw | pitch | fire`；vehicle 模式下第三行 `VEH #id: c=(x,y,z) a=... w=... r=... plate k/N nis=...`；
+- **右下角俯视雷达**（vehicle 模式）：世界 x 朝上、y 朝左，显示旋转中心/4 块板预测位置/选中板（绿）/车心/原点；
 - **左下角**：`q / ESC: quit`。
 
 使用说明：
@@ -449,6 +453,7 @@ ctest --test-dir build --output-on-failure
 
 # 单独运行
 ./build/unit_test
+./build/solver_pose_test           # 位姿候选 small/big × IPPE 双解 + 板外法向 yaw 独立测试
 ./build/pipeline_test
 ./build/camera_rotate_180_test    # 相机倒置 rotate_180：Mock 倒置帧 -> 翻转 -> 检测/PnP
 ./build/yolo_obb_test             # YOLO OBB 预处理/解码/NMS/角点顺序
@@ -473,6 +478,13 @@ ctest --test-dir build --output-on-failure
 # 真实视频全链路回放（检测 -> PnP -> 跟踪 -> 瞄准/开火判定）
 ./build/auto_aim_offline_test configs/infantry.yaml \
   /mnt/e/rm/sp_vision_25-main/assets/demo/demo.avi 200
+
+# 哨兵 3v3 旋转靶车 11 维回放（必须按视频 40fps 固定时间戳并 paced；默认 realtime
+# 会因回放约 200+fps 把角速度/速度放大数倍，不能用于动力学验收）
+./build/auto_aim_offline_test configs/sentry_test.yaml \
+  data/rotating_armor_2m_2p5rads_40fps_20261227.avi 1200 --fixed-fps=40 --paced
+# 输出含 tracks all_ids/confirmed_ids/selected_changes、tracking/temp_lost/lost 帧数、
+# yaw_cmd max/>5°/>10°；详细对比见 docs/整车11维模型与旋转目标跟踪.md
 
 # 用当前相机后端录数据（NUC 上配 sentry_hik.yaml；开发机可先用 Mock 验证）
 ./build/camera_record_test configs/sentry_hik.yaml data/capture_3m.avi 300 120
@@ -545,11 +557,13 @@ python3 -m http.server 8000
 4. 用 `auto_aim_offline_test` 跑全链路，观察跟踪/瞄准/fire：
    ```bash
    ./build/auto_aim_offline_test configs/sentry_hik.yaml data/capture_3m.avi 300
+   # 看 11D/EKF/命令时加 --fixed-fps=40 --paced（按视频帧率生成时间戳并 sleep）
+   ./build/auto_aim_offline_test configs/sentry_test.yaml data/capture.avi 300 --fixed-fps=40 --paced
    ```
 5. 用同一段视频对比改前/改后配置；不要只看 demo.avi，也不要只调阈值。
 6. 真实标定、动态/实弹测试仍回比赛上位机做。
 
-> 当前 `auto_aim_offline_test` 默认云台姿态恒等（适合相机固定、云台不动的录像）。如果录像包含云台旋转，需要额外提供姿态/IMU 时间序列；这属于下一步工具，不要直接把旋转视频的离线 fire 结果当实车精度。
+> 当前 `auto_aim_offline_test` 默认云台姿态恒等（适合相机固定、云台不动的录像），且默认用主机实时时间而非视频帧时间。做 11D/EKF/命令回放时必须加 `--fixed-fps=N --paced`；只看 tracker 指标可加 `--fixed-fps=N`（不 sleep，Aimer 的 now() 会与帧时间不一致，不适合看命令角）。如果录像包含云台旋转，需要额外提供姿态/IMU 时间序列；这属于下一步工具，不要直接把旋转视频的离线 fire 结果当实车精度。
 
 ---
 
