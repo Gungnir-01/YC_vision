@@ -156,6 +156,8 @@ void test_configs()
     CHECK(tools::read<double>(vehicle, "max_nis", 0.0) > 9.0);
     CHECK(tools::read<double>(vehicle, "lost_timeout_s", 0.0) >= 0.6);
     CHECK(tools::read<double>(vehicle, "new_track_exclusion_dist", 0.0) > 0.0);
+    CHECK(tools::read<double>(vehicle, "max_observation_ratio", 0.0) >= 3.4);
+    CHECK(tools::read<double>(vehicle, "recovery_max_reprojection_error_px", 0.0) > 0.0);
     CHECK(tools::read<bool>(sentry["solver"], "pose_variants", false));
     CHECK(!tools::read<bool>(sentry["aimer"], "temp_lost_lead", true));
     CHECK(tools::read<double>(sentry["aimer"], "max_lead_m", 0.0) > 0.0);
@@ -788,6 +790,8 @@ std::string tracker_vehicle_test_yaml(
   text += "    allow_type_switch: false\n";
   text += "    lost_timeout_s: " + std::to_string(lost_timeout_s) + "\n";
   text += "    new_track_exclusion_dist: 0.50\n";
+  text += "    max_observation_ratio: 3.40\n";
+  text += "    recovery_max_reprojection_error_px: 2.50\n";
   return text;
 }
 
@@ -2197,6 +2201,72 @@ void test_tracker_vehicle_type_candidates()
   CHECK(targets.size() == 1);
 }
 
+void test_tracker_vehicle_quality_gates()
+{
+  tools::logger()->set_level(tools::LogLevel::warn);
+  const double fps = 40.0;
+  const double radius = 0.18;
+  const cv::Vec3d center(2.0, 0.0, 0.2);
+  const auto frame_dt = std::chrono::microseconds(static_cast<int>(1e6 / fps));
+
+  TempTrackerConfig config("vehicle_quality_gates", tracker_vehicle_test_yaml());
+  CHECK(config.ok);
+  auto_aim::Tracker tracker(config.path.string());
+  auto t = SteadyClock::now();
+  for (int i = 0; i < 40; ++i) {
+    tracker.track({ring_armor(center, radius, CV_PI, 0)}, t, kTrackerImageSize);
+    t += frame_dt;
+  }
+  const int track_id = tracker.selected_track_id();
+  CHECK(track_id >= 0);
+  CHECK(tracker.track_count() == 1);
+  CHECK(tracker.state() == "tracking");
+  const double base_distance = tracker.tracks().front().target.distance();
+  CHECK_NEAR(base_distance, center[0] - radius, 0.05);
+
+  // 1) 跨板误配过滤：一块 ratio 超限（3.9）的“超宽板”靠近镜头（0.9 m 车心，
+  //    离主车 >0.8 m 不会被离群抑制），应因 ratio 门限被丢弃，不生成幽灵轨迹。
+  auto ghost = ring_armor(cv::Vec3d(0.9, 0.0, 0.2), radius, CV_PI, 0);
+  ghost.ratio = 3.9;
+  ghost.reprojection_error = 3.5;
+  for (auto & pose : ghost.pose_variants) pose.reprojection_error = 3.5;
+  const auto good = ring_armor(center, radius, CV_PI, 0);
+  tracker.track({good, ghost}, t, kTrackerImageSize);
+  t += frame_dt;
+  CHECK(tracker.track_count() == 1);
+  CHECK(tracker.selected_track_id() == track_id);
+  CHECK(tracker.state() == "tracking");
+  CHECK_NEAR(tracker.tracks().front().target.distance(), base_distance, 0.08);
+
+  // 2) temp_lost 恢复质量门：连续丢 3 帧进入 temp_lost 后，一块位置/法向看似
+  //    合理但重投影很差（5 px > 2.5 px）的观测不能把状态拖走；随后好观测应
+  //    在同一 track 上恢复 tracking。
+  for (int i = 0; i < 3; ++i) {
+    tracker.track({}, t, kTrackerImageSize);
+    t += frame_dt;
+  }
+  CHECK(tracker.state() == "temp_lost");
+  CHECK(tracker.selected_track_id() == track_id);
+
+  auto bad = ring_armor(center, radius, CV_PI, 0);
+  bad.ratio = 2.8;
+  bad.reprojection_error = 5.0;
+  for (auto & pose : bad.pose_variants) pose.reprojection_error = 5.0;
+  const auto bad_targets = tracker.track({bad}, t, kTrackerImageSize);
+  t += frame_dt;
+  CHECK(tracker.state() == "temp_lost");
+  CHECK(tracker.selected_track_id() == track_id);
+  CHECK(!bad_targets.empty());
+  if (!bad_targets.empty()) CHECK(!bad_targets.front().updated());
+  CHECK_NEAR(tracker.tracks().front().target.distance(), base_distance, 0.08);
+
+  tracker.track({ring_armor(center, radius, CV_PI, 0)}, t, kTrackerImageSize);
+  t += frame_dt;
+  CHECK(tracker.state() == "tracking");
+  CHECK(tracker.selected_track_id() == track_id);
+  CHECK(tracker.track_count() == 1);
+}
+
 void test_tracker_vehicle_multiplate_and_occlusion()
 {
   tools::logger()->set_level(tools::LogLevel::warn);
@@ -2300,6 +2370,7 @@ int main()
   test_aimer_temp_lost_hold();
   test_tracker_vehicle_ring_convergence();
   test_tracker_vehicle_type_candidates();
+  test_tracker_vehicle_quality_gates();
   test_tracker_vehicle_multiplate_and_occlusion();
 
   if (failures == 0) {

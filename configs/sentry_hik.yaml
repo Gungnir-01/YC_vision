@@ -120,6 +120,8 @@ tracker:
     allow_type_switch: false
     lost_timeout_s: 0.65
     new_track_exclusion_dist: 0.80  # 未匹配观测落在已有车辆附近时按离群丢弃，避免幽灵轨迹
+    max_observation_ratio: 3.40     # 跨板误配（前板+侧板）ratio 明显偏大；>3.4 直接丢弃（0=关闭；正式135板真实ratio约2.6-3.3）
+    recovery_max_reprojection_error_px: 2.50  # temp_lost 恢复只接受低重投影观测，防坏配对拖偏整车（<=0 关闭）
 
 aimer:
   yaw_offset: 0.0

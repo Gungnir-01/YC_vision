@@ -373,10 +373,15 @@ Tracker::Tracker(const std::string & config_path)
   vehicle_allow_type_switch_ = tools::read<bool>(vehicle, "allow_type_switch", false);
   vehicle_lost_timeout_s_ = tools::read<double>(vehicle, "lost_timeout_s", 0.35);
   vehicle_new_track_sep_ = tools::read<double>(vehicle, "new_track_exclusion_dist", 0.5);
+  vehicle_max_observation_ratio_ =
+    tools::read<double>(vehicle, "max_observation_ratio", 0.0);
+  vehicle_recovery_max_reproj_ =
+    tools::read<double>(vehicle, "recovery_max_reprojection_error_px", 2.5);
   if (vehicle_assoc_dist_ < 0.05) vehicle_assoc_dist_ = 0.05;
   if (vehicle_type_lock_hits_ < 0) vehicle_type_lock_hits_ = 0;
   if (vehicle_lost_timeout_s_ < 0.05) vehicle_lost_timeout_s_ = 0.05;
   if (vehicle_new_track_sep_ < 0.1) vehicle_new_track_sep_ = 0.1;
+  if (vehicle_max_observation_ratio_ < 0.0) vehicle_max_observation_ratio_ = 0.0;
 
   tools::logger()->info(
     "[Tracker] enemy={}, battle_mode={}, model={}, min_detect={}, max_temp_lost={}, "
@@ -396,7 +401,8 @@ Tracker::Tracker(const std::string & config_path)
     tools::logger()->info(
       "[Tracker] vehicle11: armor_num={}, r_prior={:.3f} [{:.2f},{:.2f}], l_prior={:.3f}, "
       "h_prior={:.3f}, estimate_geometry={}, assoc_dist={:.2f} m, max_yaw_err={:.1f} deg, "
-      "type_consistency={}, type_prior={}, lock_hits={}, lost_timeout={:.2f} s, aim_plate_mode={}",
+      "type_consistency={}, type_prior={}, lock_hits={}, lost_timeout={:.2f} s, "
+      "max_obs_ratio={:.2f}, recovery_max_reproj={:.2f} px, aim_plate_mode={}",
       vehicle_params_.armor_num, vehicle_params_.radius_prior, vehicle_params_.radius_min,
       vehicle_params_.radius_max, vehicle_params_.secondary_radius_prior,
       vehicle_params_.height_offset_prior, vehicle_params_.estimate_secondary_geometry,
@@ -404,6 +410,7 @@ Tracker::Tracker(const std::string & config_path)
       vehicle_type_consistency_,
       vehicle_type_prior_ < 0 ? "auto" : (vehicle_type_prior_ == static_cast<int>(small) ? "small" : "big"),
       vehicle_type_lock_hits_, vehicle_lost_timeout_s_,
+      vehicle_max_observation_ratio_, vehicle_recovery_max_reproj_,
       vehicle_params_.aim_plate_mode == AimPlateMode::best_facing ? "best_facing" : "tracked");
   }
 }
@@ -773,6 +780,15 @@ std::list<Target> Tracker::track_multi_vehicle(
   observations.reserve(armors.size());
   for (const auto & armor : armors) {
     if (!is_valid_armor(armor) || !finite_xyz(armor.xyz_in_world)) continue;
+    // 跨板误配过滤：前板+侧板灯条被配成一块“超宽板”时 ratio 明显大于真实板；
+    // 这类观测会产生约 1.4 m / 大 wpx 的幽灵轨迹，直接丢弃（0=关闭）。
+    if (vehicle_max_observation_ratio_ > 0.0 && armor.ratio > vehicle_max_observation_ratio_) {
+      tools::logger()->debug(
+        "[Tracker] drop armor with ratio {:.2f} > {:.2f} (likely cross-pair, wpx={:.1f})",
+        armor.ratio, vehicle_max_observation_ratio_,
+        cv::norm(armor.right.center - armor.left.center));
+      continue;
+    }
     VehicleObservation obs = make_vehicle_observation(armor);
     if (obs.measurements.empty()) {
       tools::logger()->debug("[Tracker] skip armor without valid normal yaw");
@@ -808,11 +824,20 @@ std::list<Target> Tracker::track_multi_vehicle(
   // 2) 已有车辆 × 观测 × 候选量测：先按“位置+法向匹配代价”生成候选边。
   for (int ti = 0; ti < existing_track_count; ++ti) {
     const Track & track = tracks_[static_cast<std::size_t>(ti)];
+    const bool recovering =
+      track.temp_lost_count > 0 || track.state == TrackState::temp_lost;
     for (int oi = 0; oi < static_cast<int>(observations.size()); ++oi) {
       const auto & obs = observations[static_cast<std::size_t>(oi)];
       for (int mi = 0; mi < static_cast<int>(obs.measurements.size()); ++mi) {
         const auto & m = obs.measurements[static_cast<std::size_t>(mi)];
         if (!vehicle_type_allowed(track, m.type)) continue;
+        // temp_lost 恢复时只接受高质量 PnP（重投影低）；否则坏配对会在协方差
+        // 放大后被接受，把整车状态拖到错误板/错误距离，随后真观测反而被 NIS 拒绝。
+        if (
+          recovering && vehicle_recovery_max_reproj_ > 0.0 &&
+          m.reprojection_error > vehicle_recovery_max_reproj_) {
+          continue;
+        }
         const PlateMatch match =
           track.target.match_plate(m, timestamp, vehicle_assoc_dist_, vehicle_max_plate_yaw_error_);
         if (match.plate < 0) continue;
@@ -868,9 +893,16 @@ std::list<Target> Tracker::track_multi_vehicle(
     Candidate best;
     for (int ti = 0; ti < static_cast<int>(tracks_.size()); ++ti) {
       const Track & track = tracks_[static_cast<std::size_t>(ti)];
+      const bool recovering =
+        track.temp_lost_count > 0 || track.state == TrackState::temp_lost;
       for (int mi = 0; mi < static_cast<int>(obs.measurements.size()); ++mi) {
         const auto & m = obs.measurements[static_cast<std::size_t>(mi)];
         if (!vehicle_type_allowed(track, m.type)) continue;
+        if (
+          recovering && vehicle_recovery_max_reproj_ > 0.0 &&
+          m.reprojection_error > vehicle_recovery_max_reproj_) {
+          continue;
+        }
         const PlateMatch match =
           track.target.match_plate(m, timestamp, vehicle_assoc_dist_, vehicle_max_plate_yaw_error_);
         if (match.plate < 0) continue;
