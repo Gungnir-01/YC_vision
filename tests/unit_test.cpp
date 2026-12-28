@@ -792,6 +792,7 @@ std::string tracker_vehicle_test_yaml(
   text += "    new_track_exclusion_dist: 0.50\n";
   text += "    max_observation_ratio: 3.40\n";
   text += "    recovery_max_reprojection_error_px: 2.50\n";
+  text += "    min_plate_z_m: -0.30\n";
   return text;
 }
 
@@ -2232,6 +2233,20 @@ void test_tracker_vehicle_quality_gates()
   for (auto & pose : ghost.pose_variants) pose.reprojection_error = 3.5;
   const auto good = ring_armor(center, radius, CV_PI, 0);
   tracker.track({good, ghost}, t, kTrackerImageSize);
+  t += frame_dt;
+  CHECK(tracker.track_count() == 1);
+  CHECK(tracker.selected_track_id() == track_id);
+  CHECK(tracker.state() == "tracking");
+  CHECK_NEAR(tracker.tracks().front().target.distance(), base_distance, 0.08);
+
+  // 1b) 地面反光过滤：同一 x/y、ratio 正常但 z 明显偏低（-0.45 < min_plate_z=-0.30）
+  //     的“倒影装甲板”应被丢弃，不建立新轨迹、不拖偏真目标。
+  auto reflection = ring_armor(
+    cv::Vec3d(center[0], center[1], center[2] - 0.65), radius, CV_PI, 0);
+  reflection.ratio = 2.5;
+  reflection.reprojection_error = 0.6;
+  for (auto & pose : reflection.pose_variants) pose.reprojection_error = 0.6;
+  tracker.track({good, reflection}, t, kTrackerImageSize);
   t += frame_dt;
   CHECK(tracker.track_count() == 1);
   CHECK(tracker.selected_track_id() == track_id);

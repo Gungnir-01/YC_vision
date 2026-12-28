@@ -6,10 +6,12 @@
 #ifndef AUTO_AIM__AIMER_HPP
 #define AUTO_AIM__AIMER_HPP
 
+#include <chrono>
 #include <list>
 #include <string>
 
 #include "io/command.hpp"
+#include "tasks/auto_aim/aim_debug.hpp"
 #include "tasks/auto_aim/target.hpp"
 #include "tasks/auto_aim/transform.hpp"
 
@@ -20,10 +22,16 @@ class Aimer
 public:
   explicit Aimer(const std::string & config_path);
 
-  // 无目标/弹道无解时返回 control=false，下位机切手动
+  // 无目标/弹道无解时返回 control=false，下位机切手动。
+  // debug 非空时填充 AimDebug（不改变控制行为）；now 可注入以便测试/离线回放。
   io::Command aim(
     const std::list<Target> & targets, const io::GimbalState & state,
-    const Transform & transform) const;
+    const Transform & transform, AimDebug * debug = nullptr,
+    std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now()) const;
+
+  bool auto_fire() const { return auto_fire_; }
+  bool temp_lost_lead() const { return temp_lost_lead_; }
+  double max_lead_m() const { return max_lead_m_; }
 
 private:
   double yaw_offset_ = 0.0;   // rad

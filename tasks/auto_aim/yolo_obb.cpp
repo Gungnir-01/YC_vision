@@ -120,7 +120,8 @@ std::vector<YoloObbClass> parse_yolo_obb_classes(const std::vector<std::string> 
 }
 
 YoloObbInput prepare_yolo_obb_input(
-  const cv::Mat & bgr_img, int input_width, int input_height, float * destination)
+  const cv::Mat & bgr_img, int input_width, int input_height, float * destination,
+  bool imagenet_normalize)
 {
   if (bgr_img.empty()) throw std::invalid_argument("YOLO 输入图像为空");
   if (bgr_img.depth() != CV_8U) throw std::invalid_argument("YOLO 输入图像必须是 8 bit");
@@ -184,11 +185,18 @@ YoloObbInput prepare_yolo_obb_input(
 
   const std::size_t plane = static_cast<std::size_t>(input_width) * input_height;
 
+  // ImageNet 归一化（可选，外部）：RGB/255 → (x-mean)/std；顺序与训练一致。
+  static constexpr double kMean[3] = {0.485, 0.456, 0.406};
+  static constexpr double kStd[3] = {0.229, 0.224, 0.225};
   std::vector<cv::Mat> channels;
   cv::split(rgb, channels);
   for (std::size_t c = 0; c < 3; ++c) {
     cv::Mat channel_f;
-    channels[c].convertTo(channel_f, CV_32F, 1.0 / 255.0);
+    if (imagenet_normalize) {
+      channels[c].convertTo(channel_f, CV_32F, 1.0 / (255.0 * kStd[c]), -kMean[c] / kStd[c]);
+    } else {
+      channels[c].convertTo(channel_f, CV_32F, 1.0 / 255.0);
+    }
     if (!channel_f.isContinuous()) channel_f = channel_f.clone();
     std::memcpy(destination + c * plane, channel_f.ptr<float>(), plane * sizeof(float));
   }

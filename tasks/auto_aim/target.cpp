@@ -595,10 +595,9 @@ cv::Vec3d Target::predicted_center(std::chrono::steady_clock::time_point timesta
   return predict_vehicle_state(timestamp).center;
 }
 
-cv::Vec3d Target::predicted_aim_xyz(std::chrono::steady_clock::time_point timestamp) const
+int Target::aim_plate_index(std::chrono::steady_clock::time_point timestamp) const
 {
-  if (model_ != TargetModel::vehicle) return predicted_xyz(timestamp);
-  if (!initialized_) return {};
+  if (model_ != TargetModel::vehicle || !initialized_) return 0;
   const VehicleState s = predict_vehicle_state(timestamp);
   int plate = selected_armor_;
   if (vehicle_params_.aim_plate_mode == AimPlateMode::best_facing) {
@@ -614,7 +613,69 @@ cv::Vec3d Target::predicted_aim_xyz(std::chrono::steady_clock::time_point timest
       }
     }
   }
+  return plate;
+}
+
+cv::Vec3d Target::predicted_aim_xyz(std::chrono::steady_clock::time_point timestamp) const
+{
+  if (model_ != TargetModel::vehicle) return predicted_xyz(timestamp);
+  if (!initialized_) return {};
+  const VehicleState s = predict_vehicle_state(timestamp);
+  const int plate = aim_plate_index(timestamp);
   return plate_center(s, plate, vehicle_params_.armor_num);
+}
+
+cv::Matx33d Target::aim_position_covariance(
+  std::chrono::steady_clock::time_point timestamp) const
+{
+  cv::Matx33d out = cv::Matx33d::zeros();
+  if (!initialized_ || !ekf_.valid()) return out;
+  const double dt = std::max(0.0, tools::delta_time(timestamp, timestamp_));
+
+  if (model_ != TargetModel::vehicle) {
+    // CV 模型：P(t) = F P F^T + Q，位置块 Ppp + dt(Ppv+Pvp) + dt^2 Pvv。
+    // 这里只取预测概率传播（不含 Q 也足以表达 EKF 不确定度；与 predicted_xyz 一致）。
+    cv::Mat F = make_transition(dt);
+    cv::Mat P = ekf_.P;
+    const cv::Mat Pf = F * P * F.t();
+    for (int r = 0; r < 3; ++r) {
+      for (int c = 0; c < 3; ++c) out(r, c) = Pf.at<double>(r, c);
+    }
+    return out;
+  }
+
+  // vehicle：先按 11 维预测得到 P_pred，再用板中心对状态的雅可比映射到 3x3。
+  tools::ExtendedKalmanFilter pred = ekf_;
+  if (dt > 1e-9) {
+    pred.predict(make_vehicle_F(dt), make_vehicle_Q(dt, vehicle_params_));
+    pred.x.at<double>(kA, 0) = wrap_angle(pred.x.at<double>(kA, 0));
+  }
+  const int armor_num = vehicle_params_.armor_num;
+  const int plate = aim_plate_index(timestamp);
+  const VehicleState s = state_from_x(pred.x, armor_num);
+  const double theta = s.yaw + plate_phase(plate, armor_num);
+  const double r = s.radius + (is_secondary_plate(plate) ? s.secondary_radius : 0.0);
+  const double c = std::cos(theta);
+  const double sn = std::sin(theta);
+
+  cv::Mat H = cv::Mat::zeros(3, kN, CV_64F);
+  H.at<double>(0, kX) = 1.0;
+  H.at<double>(1, kY) = 1.0;
+  H.at<double>(2, kZ) = 1.0;
+  H.at<double>(0, kA) = -r * sn;
+  H.at<double>(1, kA) = r * c;
+  H.at<double>(0, kR) = c;
+  H.at<double>(1, kR) = sn;
+  if (is_secondary_plate(plate)) {
+    H.at<double>(0, kL) = c;
+    H.at<double>(1, kL) = sn;
+    H.at<double>(2, kH) = 1.0;
+  }
+  const cv::Mat cov = H * pred.P * H.t();
+  for (int rr = 0; rr < 3; ++rr) {
+    for (int cc = 0; cc < 3; ++cc) out(rr, cc) = cov.at<double>(rr, cc);
+  }
+  return out;
 }
 
 // ============================================================================

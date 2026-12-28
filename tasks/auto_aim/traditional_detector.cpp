@@ -43,6 +43,20 @@ TraditionalDetector::TraditionalDetector(const std::string & config_path)
   const auto detector = yaml["detector"];
 
   threshold_ = tools::read<double>(detector, "threshold", 150.0);
+  threshold_channel_ = tools::read<std::string>(detector, "threshold_channel", "gray");
+  const std::string enemy_color = tools::read<std::string>(yaml, "enemy_color", "blue");
+  if (
+    threshold_channel_ != "gray" && threshold_channel_ != "enemy" &&
+    threshold_channel_ != "blue" && threshold_channel_ != "red" &&
+    threshold_channel_ != "max") {
+    tools::logger()->warn(
+      "[TraditionalDetector] unknown threshold_channel '{}', fallback to gray",
+      threshold_channel_);
+    threshold_channel_ = "gray";
+  }
+  if (threshold_channel_ == "enemy") {
+    threshold_channel_ = (enemy_color == "red") ? "red" : "blue";
+  }
   max_angle_error_ = tools::deg2rad(tools::read<double>(detector, "max_angle_error", 45.0));
   min_lightbar_ratio_ = tools::read<double>(detector, "min_lightbar_ratio", 1.5);
   max_lightbar_ratio_ = tools::read<double>(detector, "max_lightbar_ratio", 20.0);
@@ -57,8 +71,9 @@ TraditionalDetector::TraditionalDetector(const std::string & config_path)
   big_armor_ratio_ = tools::read<double>(detector, "big_armor_ratio", 3.0);
 
   tools::logger()->info(
-    "[TraditionalDetector] threshold={:.0f}, lightbar ratio=[{:.1f},{:.1f}], length>{:.1f}, armor "
-    "ratio=[{:.1f},{:.1f}], big_ratio>{:.1f}, min_area={:.1f}px2",
+    "[TraditionalDetector] channel={}, threshold={:.0f}, lightbar ratio=[{:.1f},{:.1f}], "
+    "length>{:.1f}, armor ratio=[{:.1f},{:.1f}], big_ratio>{:.1f}, min_area={:.1f}px2",
+    threshold_channel_,
     threshold_, min_lightbar_ratio_, max_lightbar_ratio_, min_lightbar_length_, min_armor_ratio_,
     max_armor_ratio_, big_armor_ratio_, min_lightbar_area_);
 }
@@ -67,24 +82,43 @@ std::string TraditionalDetector::name() const { return "traditional"; }
 
 std::list<Armor> TraditionalDetector::detect(const cv::Mat & bgr_img, DetectionDebug * debug)
 {
-  std::list<Armor> armors;
   if (debug != nullptr) *debug = DetectionDebug{};
-  if (bgr_img.empty()) return armors;
+  const auto lightbars = detect_lightbars(bgr_img, debug);
+  return pair_lightbars(lightbars, debug);
+}
 
-  // 步骤 1：灰度 + 阈值。灯条是画面里最亮的区域，阈值后应变成白色连通域。
+std::list<Lightbar> TraditionalDetector::detect_lightbars(
+  const cv::Mat & bgr_img, DetectionDebug * debug) const
+{
+  std::list<Lightbar> lightbars;
+  if (bgr_img.empty()) return lightbars;
+
+  // 步骤 1：选通道 + 阈值。灯条是画面里最亮的区域，阈值后应变成白色连通域。
+  // 蓝色 LED 在灰度里权重低（0.114*B），远距离/未过曝时 gray 峰值可能 <200；
+  // threshold_channel: enemy/blue/red/max 可直接用敌方颜色通道，蓝条更稳。
   // threshold 对曝光/增益非常敏感；换场地/改曝光后必须重新确认。
-  cv::Mat gray_img;
-  cv::cvtColor(bgr_img, gray_img, cv::COLOR_BGR2GRAY);
+  cv::Mat threshold_img;
+  if (threshold_channel_ == "blue") {
+    cv::extractChannel(bgr_img, threshold_img, 0);
+  } else if (threshold_channel_ == "red") {
+    cv::extractChannel(bgr_img, threshold_img, 2);
+  } else if (threshold_channel_ == "max") {
+    cv::Mat blue_ch, red_ch;
+    cv::extractChannel(bgr_img, blue_ch, 0);
+    cv::extractChannel(bgr_img, red_ch, 2);
+    cv::max(blue_ch, red_ch, threshold_img);
+  } else {
+    cv::cvtColor(bgr_img, threshold_img, cv::COLOR_BGR2GRAY);
+  }
 
   cv::Mat binary_img;
-  cv::threshold(gray_img, binary_img, threshold_, 255, cv::THRESH_BINARY);
+  cv::threshold(threshold_img, binary_img, threshold_, 255, cv::THRESH_BINARY);
   if (debug != nullptr) debug->binary = binary_img.clone();
 
   // 步骤 2：只找外轮廓。灯条内部一般是实心白色区域，外轮廓足够。
   std::vector<std::vector<cv::Point>> contours;
   cv::findContours(binary_img, contours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_NONE);
 
-  std::list<Lightbar> lightbars;
   std::size_t lightbar_id = 0;
 
   // 步骤 3：轮廓 → 最小外接旋转矩形 → 灯条。
@@ -112,7 +146,16 @@ std::list<Armor> TraditionalDetector::detect(const cv::Mat & bgr_img, DetectionD
   if (debug != nullptr) {
     debug->lightbars.assign(lightbars.begin(), lightbars.end());
   }
+  return lightbars;
+}
 
+std::list<Armor> TraditionalDetector::pair_lightbars(
+  const std::list<Lightbar> & input_lightbars, DetectionDebug * debug) const
+{
+  std::list<Armor> armors;
+  if (input_lightbars.empty()) return armors;
+
+  std::list<Lightbar> lightbars = input_lightbars;
   lightbars.sort([](const Lightbar & a, const Lightbar & b) { return a.center.x < b.center.x; });
 
   for (auto left = lightbars.begin(); left != lightbars.end(); ++left) {

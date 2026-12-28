@@ -14,9 +14,12 @@
 #include "io/command.hpp"
 #include "io/gimbal.hpp"
 #include "io/imu.hpp"
+#include "io/wdu_sentry_protocol.hpp"
 #include "src/aim_view.hpp"
 #include "tasks/auto_aim/aimer.hpp"
 #include "tasks/auto_aim/detector.hpp"
+#include "tasks/auto_aim/fire_controller.hpp"
+#include "tasks/auto_aim/projection.hpp"
 #include "tasks/auto_aim/solver.hpp"
 #include "tasks/auto_aim/tracker.hpp"
 #include "tasks/auto_aim/transform.hpp"
@@ -29,6 +32,16 @@
 
 namespace
 {
+const char * fire_mode_text(int mode)
+{
+  switch (mode) {
+    case io::wdu::kFireNoFire: return "NO_FIRE";
+    case io::wdu::kFireAutoFire: return "AUTO_FIRE";
+    case io::wdu::kFireAutoAim: return "AUTO_AIM";
+    default: return "";
+  }
+}
+
 const std::string keys =
   "{help h usage ? | | 输出命令行参数说明}"
   "{version v | false | 输出编译器/C++/OpenCV/构建信息}"
@@ -91,6 +104,8 @@ int main(int argc, char ** argv)
     auto_aim::Solver solver(config_path, transform);
     auto_aim::Tracker tracker(config_path);
     auto_aim::Aimer aimer(config_path);
+    auto_aim::FireController fire_controller(config_path);
+    gimbal.set_heartbeat_enabled(fire_controller.keep_friction());
 
     int frame_count = 0;
     int fps_frames = 0;
@@ -109,7 +124,7 @@ int main(int argc, char ** argv)
                        cv::Mat & frame_img, const std::list<auto_aim::Armor> & armors,
                        const std::list<auto_aim::Target> & targets,
                        const io::Command & command, const io::GimbalState & gimbal_state,
-                       double latency_ms) {
+                       double latency_ms, const aim_view::DebugOverlay * overlay) {
       const bool auto_aim = gimbal_state.mode == io::GimbalMode::AUTO_AIM;
       aim_view::Info info;
       info.robot = "SENTRY";
@@ -119,12 +134,38 @@ int main(int argc, char ** argv)
       info.fps = view_fps;
       info.latency_ms = latency_ms;
       info.distance_m = targets.empty() ? 0.0 : targets.front().distance();
+      info.send_enabled = true;
+      if (overlay != nullptr && overlay->tx_fire_mode >= 0) {
+        info.fire_mode = fire_mode_text(overlay->tx_fire_mode);
+        info.friction_on = overlay->tx_fire_mode != io::wdu::kFireNoFire;
+      }
       const std::vector<auto_aim::TrackInfo> track_infos =
         auto_aim ? tracker.tracks() : std::vector<auto_aim::TrackInfo>{};
       aim_view::draw(
         frame_img, armors, auto_aim ? tracker.tracked_armor() : nullptr, targets, command, info,
-        track_infos);
+        track_infos, overlay);
       return aim_view::show(frame_img, window_name);
+    };
+
+    std::chrono::steady_clock::time_point last_tx_time{};
+    bool has_tx = false;
+    int last_tx_fire_mode = -1;
+    int last_tx_target_state = -1;
+    auto update_tx = [&](const io::Command & tx) {
+      const std::uint16_t flags = io::wdu::aim_flags(tx);
+      last_tx_fire_mode = static_cast<int>(flags & 0x03u);
+      last_tx_target_state = static_cast<int>((flags >> 2) & 0x03u);
+      last_tx_time = std::chrono::steady_clock::now();
+      has_tx = true;
+    };
+    auto fill_tx_overlay = [&](aim_view::DebugOverlay & overlay) {
+      overlay.tx_enabled = true;
+      overlay.tx_hz = 0.0;
+      overlay.tx_age_ms = has_tx ? tools::delta_time(std::chrono::steady_clock::now(), last_tx_time) * 1000.0 : -1.0;
+      overlay.tx_fire_mode = has_tx ? last_tx_fire_mode : -1;
+      overlay.tx_target_state = has_tx ? last_tx_target_state : -1;
+      overlay.heartbeat_enabled = gimbal.heartbeat_enabled();
+      overlay.heartbeat_active = gimbal.heartbeat_active();
     };
 
     auto log_start = std::chrono::steady_clock::now();
@@ -155,12 +196,17 @@ int main(int argc, char ** argv)
       }
 
       if (state.mode != io::GimbalMode::AUTO_AIM) {
-        gimbal.send(io::Command{});
+        auto_aim::FireStatus idle_fire;
+        const io::Command idle_command = fire_controller.idle(state, &idle_fire);
+        gimbal.send(idle_command);
+        update_tx(idle_command);
         if (show) {
           const std::list<auto_aim::Armor> no_armors;
           const std::list<auto_aim::Target> no_targets;
-          const io::Command idle_command{};
-          if (!show_view(img, no_armors, no_targets, idle_command, state, -1.0)) {
+          aim_view::DebugOverlay overlay;
+          overlay.fire = &idle_fire;
+          fill_tx_overlay(overlay);
+          if (!show_view(img, no_armors, no_targets, idle_command, state, -1.0, &overlay)) {
             quit_by_user = true;
           }
         }
@@ -183,8 +229,14 @@ int main(int argc, char ** argv)
       }
 
       auto targets = tracker.track(armors, timestamp, img.size());
-      io::Command command = aimer.aim(targets, state, transform);
+      const auto aim_now = std::chrono::steady_clock::now();
+      auto_aim::AimDebug aim_debug;
+      io::Command raw_command = aimer.aim(targets, state, transform, &aim_debug, aim_now);
+      aim_debug.track_id = tracker.selected_track_id();
+      auto_aim::FireStatus fire_status;
+      io::Command command = fire_controller.apply(raw_command, aim_debug, state, aim_now, &fire_status);
       gimbal.send(command);
+      update_tx(command);
 
       const auto now = std::chrono::steady_clock::now();
       const double latency_ms = tools::delta_time(now, timestamp) * 1000.0;
@@ -195,7 +247,16 @@ int main(int argc, char ** argv)
       ++fps_frames;
 
       if (show) {
-        if (!show_view(img, armors, targets, command, state, latency_ms)) quit_by_user = true;
+        auto_aim::Projection projection(
+          solver.camera_matrix(), solver.distort_coeffs(), transform, img.size());
+        aim_view::DebugOverlay overlay;
+        overlay.aim = &aim_debug;
+        overlay.projection = &projection;
+        overlay.fire = &fire_status;
+        fill_tx_overlay(overlay);
+        if (!show_view(img, armors, targets, command, state, latency_ms, &overlay)) {
+          quit_by_user = true;
+        }
       }
 
       const double elapsed = tools::delta_time(now, log_start);
@@ -213,12 +274,20 @@ int main(int argc, char ** argv)
             info.vehicle_yaw_rate, info.vehicle_radius, info.selected_armor + 1);
           break;
         }
+        const std::string fire_log =
+          fire_status.fire
+            ? tools::format(
+                " fire_cmd={} [{}] lead={:.2f}m", command.fire ? 1 : 0,
+                auto_aim::fire_reason_name(fire_status.reason), aim_debug.lead_clamped_m)
+            : tools::format(
+                " fire_cmd=0 [{}] lead={:.2f}m",
+                auto_aim::fire_reason_name(fire_status.reason), aim_debug.lead_clamped_m);
         tools::logger()->info(
           "[main] fps={:.1f} frames={} armors={} tracks={} selected={} reproj={:.2f}px "
-          "target={} dist={:.2f}m cmd=({:.2f},{:.2f})deg fire={} latency={:.1f}ms{}",
+          "target={} dist={:.2f}m cmd=({:.2f},{:.2f})deg fire={} latency={:.1f}ms{}{}",
           fps, frame_count, armors.size(), tracker.track_count(), tracker.selected_track_id(),
           avg_reproj, tracker.state(), target_distance, tools::rad2deg(command.yaw),
-          tools::rad2deg(command.pitch), command.fire, avg_latency, vehicle_log);
+          tools::rad2deg(command.pitch), command.fire, avg_latency, vehicle_log, fire_log);
 
         log_start = now;
         fps_frames = 0;

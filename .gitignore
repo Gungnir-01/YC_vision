@@ -22,3 +22,6 @@ models/*
 training/armor_obb/runs/
 training/armor_obb/.venv/
 training/armor_obb/datasets/
+
+#哨兵模型
+A-650C72O157TUC-RESISTOR_urdf/

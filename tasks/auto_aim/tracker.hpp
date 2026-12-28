@@ -209,6 +209,8 @@ private:
   double vehicle_new_track_sep_ = 0.5;   // m，距已有车辆中心过近的未匹配观测视为离群，不建新轨迹
   double vehicle_max_observation_ratio_ = 0.0; // 0=关闭；>0 时 ratio 超过该值的 armor 视为跨板误配丢弃
   double vehicle_recovery_max_reproj_ = 2.5;   // px，temp_lost 恢复时要求重投影不超过该值；<=0 关闭
+  int vehicle_tentative_max_missed_ = 0;       // 新轨迹确认前允许的最多连续漏帧；0=旧行为(漏1帧即丢)
+  double vehicle_min_plate_z_ = -1.0e9;        // 世界系 z 下限；低于此值的 armor 视为地面反光丢弃（默认关闭）
 
   int min_detect_count_ = 3;
   int max_temp_lost_count_ = 15;

@@ -38,8 +38,23 @@ Gimbal::Gimbal(const std::string & config_path)
     link_timeout_ms_ = 500;
   }
 
+  heartbeat_after_ms_ = tools::read<int>(gimbal, "heartbeat_after_ms", 60);
+  heartbeat_interval_ms_ = tools::read<int>(gimbal, "heartbeat_interval_ms", 40);
+  if (heartbeat_after_ms_ < 0) heartbeat_after_ms_ = 0;
+  if (heartbeat_after_ms_ > 90) {
+    tools::logger()->warn(
+      "[Gimbal] heartbeat_after_ms={} >= lower ~100 ms watchdog; clamp to 90 ms",
+      heartbeat_after_ms_);
+    heartbeat_after_ms_ = 90;
+  }
+  if (heartbeat_interval_ms_ < 5) heartbeat_interval_ms_ = 5;
+  if (heartbeat_after_ms_ > 0 && heartbeat_interval_ms_ > heartbeat_after_ms_) {
+    heartbeat_interval_ms_ = heartbeat_after_ms_;
+  }
+
   mock_ = tools::read<bool>(gimbal, "mock", true);
   const double mock_bullet_speed = tools::read<double>(gimbal, "mock_bullet_speed", 25.0);
+  last_send_time_ = std::chrono::steady_clock::now();
 
   state_.mode = GimbalMode::IDLE;
   state_.bullet_speed = mock_bullet_speed;
@@ -62,14 +77,20 @@ Gimbal::Gimbal(const std::string & config_path)
   }
 
   thread_ = std::thread(&Gimbal::read_thread, this);
+  if (protocol_ == Protocol::Seasky && !mock_ && heartbeat_after_ms_ > 0) {
+    heartbeat_thread_ = std::thread(&Gimbal::heartbeat_thread, this);
+  }
   tools::logger()->info(
-    "[Gimbal] protocol={} serial {} opened at {} baud, link_timeout={} ms", protocol, port, baud,
-    link_timeout_ms_);
+    "[Gimbal] protocol={} serial {} opened at {} baud, link_timeout={} ms, "
+    "heartbeat_after={}ms interval={}ms",
+    protocol, port, baud, link_timeout_ms_, heartbeat_after_ms_, heartbeat_interval_ms_);
 }
 
 Gimbal::~Gimbal()
 {
+  heartbeat_enabled_ = false;
   quit_ = true;
+  if (heartbeat_thread_.joinable()) heartbeat_thread_.join();
   if (thread_.joinable()) thread_.join();
   serial_.close();
 }
@@ -127,6 +148,85 @@ void Gimbal::push_attitude(
   attitude_warned_ = false;
 }
 
+void Gimbal::set_heartbeat_enabled(bool enabled)
+{
+  if (protocol_ != Protocol::Seasky || mock_) {
+    heartbeat_enabled_ = false;
+    return;
+  }
+  heartbeat_enabled_ = enabled;
+  if (!enabled) heartbeat_active_ = false;
+}
+
+void Gimbal::heartbeat_thread()
+{
+  using Clock = std::chrono::steady_clock;
+  Clock::time_point last_heartbeat = Clock::time_point::min();
+  bool warned = false;
+  while (!quit_) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    if (quit_) break;
+    if (!heartbeat_enabled_) {
+      heartbeat_active_ = false;
+      continue;
+    }
+
+    GimbalState state;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      state = state_;
+    }
+    if (state.mode == GimbalMode::IDLE) {
+      heartbeat_active_ = false;
+      continue;
+    }
+
+    Clock::time_point last_main;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      last_main = last_send_time_;
+    }
+    const Clock::time_point now = Clock::now();
+    const double since_main_ms =
+      last_main == Clock::time_point::min()
+        ? 1e9
+        : std::chrono::duration<double, std::milli>(now - last_main).count();
+    if (since_main_ms < static_cast<double>(heartbeat_after_ms_)) {
+      heartbeat_active_ = false;
+      continue;
+    }
+    if (
+      last_heartbeat != Clock::time_point::min() &&
+      std::chrono::duration<double, std::milli>(now - last_heartbeat).count() <
+        static_cast<double>(heartbeat_interval_ms_)) {
+      continue;
+    }
+
+    // 安全保活帧：AUTO_AIM + NO_TARGET（绝不复用 AUTO_FIRE，也不重发 yaw/pitch 增量）。
+    Command keepalive;
+    keepalive.control = false;
+    keepalive.fire = false;
+    keepalive.keep_friction = true;
+    const auto frame = wdu::encode_aim(keepalive);
+    bool write_ok = false;
+    {
+      std::lock_guard<std::mutex> write_lock(write_mutex_);
+      write_ok = serial_.write(frame.data(), frame.size());
+    }
+    last_heartbeat = now;
+    if (!heartbeat_active_.exchange(true)) {
+      tools::logger()->warn(
+        "[Gimbal] main loop stalled {:.0f} ms; sent AUTO_AIM link keepalive "
+        "(fire stops, friction stays on)",
+        since_main_ms);
+    }
+    if (!write_ok && !warned) {
+      tools::logger()->warn("[Gimbal] failed to write heartbeat frame");
+      warned = true;
+    }
+  }
+}
+
 void Gimbal::send(const Command & command)
 {
   if (protocol_ == Protocol::Seasky) {
@@ -134,13 +234,19 @@ void Gimbal::send(const Command & command)
     // 每次调用只写一帧；不要重发同一个增量，下位机每消费一帧就叠加一次。
     const auto frame = wdu::encode_aim(command);
 
+    bool write_ok = true;
+    if (!mock_) {
+      std::lock_guard<std::mutex> write_lock(write_mutex_);
+      write_ok = serial_.write(frame.data(), frame.size());
+    }
+
     {
       std::lock_guard<std::mutex> lock(mutex_);
       last_command_ = command;
       ++send_count_;
+      last_send_time_ = std::chrono::steady_clock::now();
     }
-
-    const bool write_ok = mock_ ? true : serial_.write(frame.data(), frame.size());
+    heartbeat_active_ = false;
     if (!write_ok) tools::logger()->warn("[Gimbal] failed to write Seasky aim frame");
     return;
   }
@@ -156,14 +262,18 @@ void Gimbal::send(const Command & command)
   tx.crc16 = tools::get_crc16(
     reinterpret_cast<const std::uint8_t *>(&tx), sizeof(tx) - sizeof(tx.crc16));
 
+  bool write_ok = true;
+  if (!mock_) {
+    std::lock_guard<std::mutex> write_lock(write_mutex_);
+    write_ok = serial_.write(reinterpret_cast<const std::uint8_t *>(&tx), sizeof(tx));
+  }
+
   {
     std::lock_guard<std::mutex> lock(mutex_);
     last_command_ = command;
     ++send_count_;
+    last_send_time_ = std::chrono::steady_clock::now();
   }
-
-  const bool write_ok =
-    mock_ ? true : serial_.write(reinterpret_cast<const std::uint8_t *>(&tx), sizeof(tx));
 
   if (!write_ok) tools::logger()->warn("[Gimbal] failed to write serial frame");
 }

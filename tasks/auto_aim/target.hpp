@@ -158,6 +158,13 @@ public:
   TargetModel model() const { return model_; }
   bool vehicle_mode() const { return model_ == TargetModel::vehicle; }
 
+  // 当前瞄准板编号（vehicle 下考虑 aim_plate_mode=best_facing；cv6 恒为 0）。
+  int aim_plate_index(std::chrono::steady_clock::time_point timestamp) const;
+  // 当前瞄准板在 timestamp 时刻的位置协方差（世界系 3x3）：
+  //   cv6：CV 解析传播；vehicle：预测后的 11 维协方差经板中心量测雅可比映射。
+  // 仅用于可视化不确定度，不参与控制/开火决策。
+  cv::Matx33d aim_position_covariance(std::chrono::steady_clock::time_point timestamp) const;
+
   // vehicle 模式下返回当前选中装甲板；cv6 模式返回装甲板中心。
   cv::Vec3d predicted_xyz(std::chrono::steady_clock::time_point timestamp) const;
   cv::Vec3d xyz() const;

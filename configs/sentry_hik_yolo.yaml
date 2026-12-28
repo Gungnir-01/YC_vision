@@ -87,6 +87,8 @@ detector:
     input_size: [768, 768]
     # 类别顺序必须与训练 data.yaml / 导出清单完全一致
     classes: [blue_small, blue_big, red_small, red_big]
+    # 当前导出权重实测需要外部 ImageNet 归一化（仅 /255 时分数 <0.001）；换模型/导出脚本后复核
+    imagenet_normalize: true
     score_threshold: 0.35    # 训练后用验证集重新扫；先保证召回
     nms_iou: 0.45
     max_detections: 30
@@ -171,12 +173,21 @@ aimer:
   air_reference_temperature_c: 20.0     # k_ref 标定时的参考温度
   air_reference_pressure_kpa: 101.325   # k_ref 标定时的参考气压
 
+fire_controller:
+  enabled: true
+  keep_friction: true        # WDU 接管期间持续 AUTO_AIM 保摩擦轮（无目标也算）
+  min_on_ms: 250             # 最短 AUTO_FIRE 保持：下位机 10 发/s，覆盖 1 发 + 启动余量
+  release_tolerance_deg: 4.0 # 最短保持后的开火迟滞角误差
+  abort_tolerance_deg: 8.0   # 最短保持期内的紧急停火角误差
+
 gimbal:
   mock: true                   # 接电控后改为 false
   protocol: seasky             # WDU-Y-Crane-Sentry 下位机；步兵/同济电控用 sp
   port: /dev/ttyACM0           # 下位机 USB VCP；建议用 udev/by-id 固定，避免 ttyACM 编号漂移
   baud: 921600                 # VCP 下波特率不生效
   angle_mode: relative         # WDU 下位机按相对增量消费 0x0001 yaw，必须 relative
+  heartbeat_after_ms: 60     # 主循环卡顿超过该时间后发安全保活帧（下位机看门狗约 100 ms）
+  heartbeat_interval_ms: 40  # 保活帧重复间隔；正常 40 fps 发送时不触发
   link_timeout_ms: 500         # 超过该时间没有合法 0x0002 状态帧则回落 IDLE
   mock_bullet_speed: 25.0
 

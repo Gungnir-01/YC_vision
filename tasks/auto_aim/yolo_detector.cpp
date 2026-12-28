@@ -132,6 +132,7 @@ struct YoloObbDetector::Impl
     max_detections = tools::read<int>(yolo, "max_detections", 30);
     num_threads = tools::read<int>(yolo, "threads", 2);
     device = tools::read<std::string>(yolo, "device", "CPU");
+    imagenet_normalize = tools::read<bool>(yolo, "imagenet_normalize", false);
 
     if (!(score_threshold >= 0.0f && score_threshold < 1.0f)) {
       throw std::runtime_error("detector.yolo.score_threshold 必须在 [0, 1) 内");
@@ -223,10 +224,10 @@ struct YoloObbDetector::Impl
     tools::logger()->info(
       "[YoloObbDetector] model='{}' input={}x{} output=1x{}x{} classes={} ({}) "
       "score_threshold={:.3f} nms_iou={:.2f} max_detections={} device={} threads={} "
-      "fnv1a64={}",
+      "imagenet_normalize={} fnv1a64={}",
       model_path.string(), input_width, input_height, output_shape[1], output_shape[2],
       class_count, join_names(class_names), score_threshold, nms_iou, max_detections, device,
-      num_threads, hex64(model_fingerprint(model_path)));
+      num_threads, imagenet_normalize ? "true" : "false", hex64(model_fingerprint(model_path)));
   }
 
   int input_width = 0;
@@ -237,6 +238,7 @@ struct YoloObbDetector::Impl
   int max_detections = 30;
   int num_threads = 2;
   std::string device;
+  bool imagenet_normalize = false;
 
   std::vector<std::string> class_names;
   std::vector<YoloObbClass> classes;
@@ -264,7 +266,7 @@ std::list<Armor> YoloObbDetector::detect(const cv::Mat & bgr_img, DetectionDebug
 
   const auto input =
     prepare_yolo_obb_input(bgr_img, impl_->input_width, impl_->input_height,
-                           impl_->input_tensor.data<float>());
+                           impl_->input_tensor.data<float>(), impl_->imagenet_normalize);
   impl_->request.set_input_tensor(impl_->input_tensor);
   impl_->request.infer();
 

@@ -1,4 +1,5 @@
 #include "src/aim_view.hpp"
+#include "src/aim_overlay.hpp"
 
 #include <opencv2/highgui.hpp>
 #include <opencv2/imgproc.hpp>
@@ -194,13 +195,15 @@ void draw_hud(
     (tracks_count > 1 && !selected_tag.empty())
       ? tools::format("{}  [{}]", state, selected_tag)
       : state;
-  const std::string line2 =
+  std::string line2 =
     auto_aim
       ? tools::format(
           "TARGET: {}  |  dist: {:.2f} m  |  yaw: {:.1f} deg  pitch: {:.1f} deg  |  fire: {}",
           target_text, info.distance_m, tools::rad2deg(command.yaw),
           tools::rad2deg(command.pitch), command.fire ? "ON" : "OFF")
       : "TARGET: --  |  waiting for gimbal AUTO_AIM (enable SWA + SWB)";
+  if (auto_aim && !info.fire_mode.empty()) line2 += tools::format(" [{}]", info.fire_mode);
+  if (!info.send_enabled) line2 += "  send: OFF";
 
   const int y1 = pad + 22;
   const int y2 = y1 + line_h;
@@ -226,7 +229,7 @@ void draw(
   cv::Mat & img, const std::list<auto_aim::Armor> & armors,
   const auto_aim::Armor * locked_armor, const std::list<auto_aim::Target> & targets,
   const io::Command & command, const Info & info,
-  const std::vector<auto_aim::TrackInfo> & tracks)
+  const std::vector<auto_aim::TrackInfo> & tracks, const DebugOverlay * overlay)
 {
   if (img.empty()) return;
 
@@ -255,6 +258,9 @@ void draw(
       selected_track->selected_armor + 1, selected_track->armor_count,
       selected_track->target.last_nis());
   }
+
+  // 0) EKF 提前量/未来轨迹/弹道底层；画在检测框与锁定框之下。
+  if (overlay != nullptr) detail::draw_paths(img, *overlay);
 
   // 1) 先画候选装甲板（细黄框）；避免把锁定目标重复画一遍。
   for (const auto & armor : armors) {
@@ -307,16 +313,31 @@ void draw(
     // 标签默认在框上方；太靠上时放到框下方，避免被 HUD 遮住。
     cv::Point anchor(box.x, box.y - 44);
     if (anchor.y < 92) anchor.y = box.y + box.height + 10;
+    if (overlay != nullptr && img.cols >= 1100) {
+      int baseline = 0;
+      const auto size =
+        cv::getTextSize(label, cv::FONT_HERSHEY_SIMPLEX, 0.72, 2, &baseline);
+      const int right_x = std::max(0, img.cols - 480);
+      if (anchor.x + size.width + 20 > right_x) {
+        anchor.x = std::max(0, right_x - size.width - 24);
+      }
+    }
     draw_tag(img, label, anchor, color, kPanelColor, 0.72, 2);
   }
 
   // 4) 俯视雷达：显示整车中心/轨迹环/预测装甲板/选中板（不依赖相机投影）。
   draw_vehicle_radar(img, active_tracks, selected_track);
 
+  // 4.5) EKF 当前点/速度/提前向量/命中点前景标记（在框和雷达之上、HUD 之下）。
+  if (overlay != nullptr) detail::draw_markers(img, *overlay, info);
+
   // 5) 顶部 HUD；放在最后，保证压在任何框/标签之上。
   draw_hud(
     img, info, command, info.tracker_state, static_cast<int>(active_tracks.size()),
     selected_tag, vehicle_line);
+
+  // 6) 右侧 EKF/提前弹道/开火/链路面板与 mini-plot（最上层；位于雷达上方）。
+  if (overlay != nullptr) detail::draw_panels(img, *overlay, info);
 }
 
 void draw(

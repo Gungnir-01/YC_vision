@@ -8,6 +8,7 @@
 #   ./scripts/gimbal_track_test.sh track --pitch-sign invert --send-hz 60
 #   ./scripts/gimbal_track_test.sh track --pitch-sign invert --pulse 1.0
 #   ./scripts/gimbal_track_test.sh track --pitch-sign normal --pulse 1.0
+#   ./scripts/gimbal_track_test.sh track --pitch-sign invert --allow-fire --pulse 0.3
 #
 # 子命令：
 #   check    只做单帧 Yaw/Pitch 轴检查（不需要相机/预览），读下位机 C 板姿态，
@@ -15,6 +16,7 @@
 #   preview  只开浏览器实时预览（http://<NUC-IP>:8765/），不发任何 0x0001，云台不会动。
 #   track    开预览 + 真实下位机控制；默认只读，按 Enter 后才开始发 0x0001，
 #            再按 Enter 停止；q 退出。Ctrl-C 随时安全退出并清掉发送标志。
+#            默认禁止真实开火；确认安全后才加 --allow-fire（需配置 aimer.auto_fire=true）。
 #
 # 方向判据：
 #   靶子在画面下方（theta_v > 0）时，正确跟踪 = 云台向下追，靶子在画面中向上回中。
@@ -25,7 +27,12 @@
 #   不确定时先跑 check。
 #
 # 安全：
-#   - 强制要求 config 中 aimer.auto_fire=false、gimbal.mock=false，否则拒绝启动；
+#   - 默认强制要求 config 中 aimer.auto_fire=false、gimbal.mock=false，否则拒绝启动；
+#     auto_fire=false 时任何情况下都不会发送 AUTO_FIRE；
+#   - 只有显式传 --allow-fire 才放行 aimer.auto_fire=true（还需先在配置中把
+#     aimer.auto_fire 改为 true），此时会打印开火警告；实际 AUTO_FIRE 仍由
+#     FireController 按 min_on_ms / release/abort 容差门控；首次务必配合 --pulse
+#     短脉冲（如 --pulse 0.3），确认靶子/云台安全，手放 SWA 可随时上拨；
 #   - track 默认不发送，必须按 Enter 才启用；发送标志文件在退出时自动删除；
 #   - 云台异常时立即上拨 SWA，或按 Ctrl-C。
 #
@@ -59,6 +66,7 @@ SEND_HZ="${SEND_HZ:-60}"
 PULSE="${PULSE:-0}"
 DURATION="${DURATION:-0}"
 REBUILD=0
+ALLOW_FIRE=0
 SERIAL_PORT="${SERIAL_PORT:-}"
 CFG_SERIAL=""
 
@@ -68,20 +76,29 @@ usage() {
   ./scripts/gimbal_track_test.sh check
   ./scripts/gimbal_track_test.sh preview [--duration SEC] [--port PORT] [--config FILE]
   ./scripts/gimbal_track_test.sh track [--pitch-sign normal|invert] [--send-hz HZ]
-                                       [--pulse SEC] [--port PORT] [--config FILE]
+                                       [--pulse SEC] [--allow-fire] [--port PORT] [--config FILE]
 
 子命令:
   check    单帧 Yaw/Pitch 轴检查（不打开相机/预览）。需要 SWA/SWB 已接管 active=1；
            会发送 pitch ±6°、yaw ±6° 单帧并打印下位机 C 板 yaw/pitch 变化。
   preview  只读浏览器实时预览，不发 0x0001；Ctrl-C 结束。
   track    浏览器预览 + 真实下位机控制；启动时只读，按 Enter 启用/停止发送，q 退出。
+           默认强制 aimer.auto_fire=false（绝不主动发 AUTO_FIRE）；确认安全且要验证
+           真实开火时才加 --allow-fire（要求配置中 aimer.auto_fire=true）。
 
 常用选项:
   --pitch-sign normal|invert  默认 invert。
                               invert = 发送前把上位机下正 pitch 取反（当前下位机未修正时用）；
                               normal = 直接发送上位机下正 pitch（下位机已取反修正后用）。
   --send-hz HZ                发送频率，默认 60；0 表示每个相机帧（约 120 Hz）。
-  --pulse SEC                 仅 track：按 Enter 后只发送 SEC 秒再自动停止，适合方向复现。
+  --pulse SEC                 仅 track：按 Enter 后只发送 SEC 秒再自动停止，适合方向复现
+                              或开火短脉冲验证（如 --allow-fire --pulse 0.3）。
+  --allow-fire                允许真实开火（默认关闭）。
+                              关闭时强制要求 aimer.auto_fire=false，绝不发送 AUTO_FIRE；
+                              开启时要求配置 aimer.auto_fire=true 并打印安全警告；
+                              实际 AUTO_FIRE 由 FireController 按 min_on_ms 与
+                              release/abort 容差门控；强烈建议首次配合
+                              --pulse 0.2~0.5 做短脉冲验证。
   --duration SEC              仅 preview：运行 SEC 秒后自动退出；0=手动 Ctrl-C。
   --config FILE               YAML 配置，默认 configs/sentry_test.yaml。
   --port PORT                 浏览器预览端口，默认 8765。
@@ -99,11 +116,15 @@ usage() {
        ./scripts/gimbal_track_test.sh track --pitch-sign normal --pulse 1.0
   4) 连续跟踪（按 Enter 启停）：
        ./scripts/gimbal_track_test.sh track --pitch-sign invert --send-hz 60
+  5) 真实开火验证（先确认方向/符号与靶子安全；配置中 aimer.auto_fire 必须为 true）：
+       ./scripts/gimbal_track_test.sh track --pitch-sign invert --allow-fire --pulse 0.3
+     注意：--allow-fire 会真实发送 AUTO_FIRE (0x0009)；默认 off 时强制 auto_fire=false。
 EOF
 }
 
 die() { echo "错误: $*" >&2; exit 1; }
 info() { echo "[gimbal-test] $*"; }
+warn() { echo "[gimbal-test] 警告: $*" >&2; }
 
 # ---------- 参数解析 ----------
 while [ $# -gt 0 ]; do
@@ -126,6 +147,7 @@ while [ $# -gt 0 ]; do
     --serial-port) [ $# -ge 2 ] || die "--serial-port 缺参数"; SERIAL_PORT="$2"; shift 2 ;;
     --serial-port=*) SERIAL_PORT="${1#*=}"; shift ;;
     --rebuild) REBUILD=1; shift ;;
+    --allow-fire) ALLOW_FIRE=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) die "未知参数: $1（使用 --help 查看用法）" ;;
   esac
@@ -136,6 +158,11 @@ done
 [[ "$SEND_HZ" =~ ^[0-9]+([.][0-9]+)?$ ]] || die "--send-hz 必须是非负数"
 [[ "$PULSE" =~ ^[0-9]+([.][0-9]+)?$ ]] || die "--pulse 必须是非负数"
 [[ "$DURATION" =~ ^[0-9]+([.][0-9]+)?$ ]] || die "--duration 必须是非负数"
+
+# --allow-fire 只影响真实发送（仅 track）；preview 仍只读，check 不发 0x0001。
+if [ "$ALLOW_FIRE" -eq 1 ] && [ "$MODE" != "track" ]; then
+  info "提示: --allow-fire 仅影响 track 的实际发送；当前 $MODE 模式不会发送 AUTO_FIRE。"
+fi
 
 # 相对 config 路径：优先当前目录，其次仓库目录
 if [[ "$CONFIG" != /* ]]; then
@@ -153,9 +180,11 @@ ensure_config() {
   if [ ! -f "$CONFIG" ]; then
     if [ "$CONFIG" = "$DEFAULT_CONFIG" ] && [ -f "$HIK_CONFIG" ]; then
       info "未找到 $CONFIG，正在从 configs/sentry_hik.yaml 生成本地测试副本..."
-      python3 - "$HIK_CONFIG" "$CONFIG" <<'PY'
+      python3 - "$HIK_CONFIG" "$CONFIG" "$ALLOW_FIRE" <<'PY'
 import re, sys
-src, dst = sys.argv[1], sys.argv[2]
+src, dst, allow_fire_arg = sys.argv[1], sys.argv[2], sys.argv[3]
+allow_fire = allow_fire_arg == '1'
+auto_fire_value = 'true' if allow_fire else 'false'
 s = open(src, encoding='utf-8').read()
 repls = [
     (r'(\n\s+exposure_ms:\s*)[0-9.]+', r'\g<1>2.0'),
@@ -163,7 +192,6 @@ repls = [
     (r'(\n\s+exposure_us:\s*)[0-9.]+', r'\g<1>2000'),
     (r'(\n\s+gain_db:\s*)[0-9.]+', r'\g<1>0.0'),
     (r'(\n\s+threshold:\s*)[0-9.]+', r'\g<1>20'),
-    (r'(\n\s+auto_fire:\s*)(true|false)', r'\g<1>false'),
     (r'(\n\s+mock:\s*)(true|false)', r'\g<1>false'),
 ]
 for pat, rep in repls:
@@ -173,22 +201,38 @@ for pat, rep in repls:
             continue  # 不希望误改其他 mock；由下方校验兜底
         raise SystemExit(f'生成测试配置失败，找不到模式: {pat}')
     s = s2
+# 生成的测试副本跟随 --allow-fire：默认 false（安全）；只有显式 --allow-fire 才写 true，
+# 同时替换整行注释，避免出现 “auto_fire: true # 先禁火” 这种自相矛盾的说明。
+if allow_fire:
+    auto_fire_line = '  auto_fire: true            # --allow-fire 生成：允许真实开火（由 FireController 门控）；确认安全后再用'
+else:
+    auto_fire_line = '  auto_fire: false           # 整车 11 维验证阶段先禁火；验收通过后再打开'
+s, n = re.subn(r'\n\s+auto_fire:\s*(true|false)[^\n]*', '\n' + auto_fire_line, s, count=1)
+if n != 1:
+    raise SystemExit('生成测试配置失败：aimer.auto_fire 未匹配')
 # gimbal.port 固定为 by-id
 s, n = re.subn(r'(\n\s+port:\s*)/dev/ttyACM0[^\n]*', r'\g<1>/dev/serial/by-id/usb-YueLuEmbedded_Vision_Comm_port_305C35883034-if00', s, count=1)
 if n != 1:
     raise SystemExit('生成测试配置失败：gimbal.port 未匹配')
 open(dst, 'w', encoding='utf-8').write(s)
-print(f'[config] 已生成 {dst}')
+print(f'[config] 已生成 {dst}（aimer.auto_fire={auto_fire_value}）')
 PY
     else
       die "配置文件不存在: $CONFIG"
     fi
   fi
 
+  # 默认（--allow-fire 关闭）强制 aimer.auto_fire=false；显式 --allow-fire 时才要求 true。
+  local expect_auto_fire="false"
+  if [ "$ALLOW_FIRE" -eq 1 ]; then
+    expect_auto_fire="true"
+  fi
+
   local parsed
-  parsed="$(python3 - "$CONFIG" <<'PY'
+  parsed="$(python3 - "$CONFIG" "$expect_auto_fire" <<'PY'
 import re, shlex, sys
 path = sys.argv[1]
+want_auto_fire = sys.argv[2]
 text = open(path, encoding='utf-8').read()
 lines = text.splitlines()
 
@@ -208,7 +252,7 @@ def get(section, key):
 
 checks = [
     ('gimbal.mock', 'gimbal', 'mock', 'false'),
-    ('aimer.auto_fire', 'aimer', 'auto_fire', 'false'),
+    ('aimer.auto_fire', 'aimer', 'auto_fire', want_auto_fire),
     ('gimbal.protocol', 'gimbal', 'protocol', 'seasky'),
     ('gimbal.angle_mode', 'gimbal', 'angle_mode', 'relative'),
     ('camera.name', 'camera', 'name', 'hikrobot'),
@@ -229,10 +273,28 @@ if errors:
     sys.exit(1)
 print('CFG_SERIAL=' + shlex.quote(port))
 PY
-)" || die "配置校验失败: $CONFIG（需要 gimbal.mock=false、aimer.auto_fire=false、seasky/relative、hikrobot、seasky）"
+)" || {
+    if [ "$ALLOW_FIRE" -eq 1 ]; then
+      die "配置校验失败: $CONFIG（--allow-fire 需要 gimbal.mock=false、aimer.auto_fire=true、seasky/relative、hikrobot、seasky；请先把配置中的 aimer.auto_fire 改为 true）"
+    fi
+    die "配置校验失败: $CONFIG（需要 gimbal.mock=false、aimer.auto_fire=false、seasky/relative、hikrobot、seasky）"
+  }
   eval "$parsed"
   [ -n "${CFG_SERIAL:-}" ] || die "无法读取 gimbal.port"
-  info "配置通过: $CONFIG (gimbal.mock=false, auto_fire=false, seasky, angle_mode=relative)"
+  if [ "$ALLOW_FIRE" -eq 1 ]; then
+    info "配置通过: $CONFIG (gimbal.mock=false, auto_fire=true, seasky, angle_mode=relative)"
+    if [ "$MODE" = "track" ]; then
+      warn "--allow-fire 已开启：Aimer 进入容差后 FireController 会真实发送 AUTO_FIRE (0x0009，至少保持 min_on_ms)！"
+      warn "首次开火务必：确认云台方向/符号与靶子安全，优先 --pulse 0.2~0.5 做短脉冲；手放 SWA 可随时上拨。"
+      if [[ "$PULSE" =~ ^0*([.]0*)?$ ]]; then
+        warn "当前未设置 --pulse：按 Enter 后会持续开火直到再次按 Enter；建议先加 --pulse 0.3。"
+      fi
+    else
+      warn "--allow-fire 已开启（$MODE 模式只读，不会发送任何 0x0001/AUTO_FIRE；仅配置校验与 HUD 决策显示）。"
+    fi
+  else
+    info "配置通过: $CONFIG (gimbal.mock=false, auto_fire=false, seasky, angle_mode=relative)"
+  fi
 }
 
 # ---------- 编译 preview_serial ----------
@@ -242,8 +304,24 @@ build_preview() {
   [ -x "$PREVIEW_BIN" ] || need=1
   # 不仅比较 preview_serial.cpp，还要比较它链接的 build/ 静态库：相机倒置翻转
   # （camera.rotate_180）等改动在 libio.a 里，旧的 preview_serial 会看不到新行为。
+  # 头文件改动不会更新 .a，但会改变 Command/AimDebug/FireController 布局与 HUD 逻辑，
+  # 只重编 preview_serial.cpp 才能用上，因此一并作为依赖（-nt 比较）。
   local deps=(
     "$PREVIEW_SRC"
+    "$REPO_DIR/io/command.hpp"
+    "$REPO_DIR/io/wdu_sentry_protocol.hpp"
+    "$REPO_DIR/tasks/auto_aim/aim_debug.hpp"
+    "$REPO_DIR/tasks/auto_aim/aimer.hpp"
+    "$REPO_DIR/tasks/auto_aim/fire_controller.hpp"
+    "$REPO_DIR/tasks/auto_aim/projection.hpp"
+    "$REPO_DIR/tasks/auto_aim/solver.hpp"
+    "$REPO_DIR/tasks/auto_aim/target.hpp"
+    "$REPO_DIR/src/aim_overlay.hpp"
+    "$REPO_DIR/src/aim_overlay.cpp"
+    "$REPO_DIR/src/aim_view.hpp"
+    "$REPO_DIR/src/aim_view.cpp"
+    "$REPO_DIR/io/gimbal.hpp"
+    "$REPO_DIR/tools/trajectory.hpp"
     "$REPO_DIR/build/libaim_view.a"
     "$REPO_DIR/build/tasks/auto_aim/libauto_aim.a"
     "$REPO_DIR/build/io/libio.a"
@@ -456,6 +534,9 @@ run_check() {
 run_preview() {
   start_services
   echo "只读预览模式：不发送任何 0x0001，云台不会动。"
+  if [ "$ALLOW_FIRE" -eq 1 ]; then
+    echo "提示: 只读预览不会发送任何 0x0001；--allow-fire 在此模式只影响配置校验/HUD 决策显示。"
+  fi
   if [ "$DURATION" -gt 0 ]; then
     echo "将在 ${DURATION}s 后自动退出；按 Ctrl-C 可提前结束。"
   else
@@ -472,6 +553,12 @@ run_preview() {
 run_track() {
   start_services
   echo "跟踪模式：pitch-sign=${PITCH_SIGN}，send-hz=${SEND_HZ}，pulse=${PULSE}s"
+  if [ "$ALLOW_FIRE" -eq 1 ]; then
+    echo "开火已允许（--allow-fire）：aimer.auto_fire=true，FireController 会在进入容差后发送 AUTO_FIRE (0x0009，至少保持 min_on_ms)！"
+    echo "首次请优先用 --pulse 0.2~0.5 短脉冲；异常立即上拨 SWA，或按 Ctrl-C。"
+  else
+    echo "开火已禁用：aimer.auto_fire=false，只会发送 AUTO_AIM 瞄准帧。"
+  fi
   echo "方向判据：靶子在画面下方时，正确跟踪 = 云台向下追（靶子在画面中向上回中）。"
   echo "          若你看到云台向上 → 当前发送的 pitch 符号反了。"
   if [ "$PITCH_SIGN" = "invert" ]; then
@@ -514,6 +601,9 @@ run_track() {
       touch "$SEND_FLAG"
       send_enabled=1
       echo "发送已启用：pitch-sign=${PITCH_SIGN}, send-hz=${SEND_HZ}。"
+      if [ "$ALLOW_FIRE" -eq 1 ]; then
+        echo "开火已允许：下位机可能收到 AUTO_FIRE (0x0009)；异常请上拨 SWA 或按 Enter 停止。"
+      fi
       echo "异常请立即上拨 SWA，或再按 Enter 停止。"
       if [ "$PULSE" -gt 0 ]; then
         sleep "$PULSE"

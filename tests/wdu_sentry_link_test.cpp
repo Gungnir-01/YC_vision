@@ -20,6 +20,7 @@
 #include <cstring>
 #include <fstream>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <string>
 #include <thread>
@@ -262,6 +263,49 @@ void test_status_mapping()
   CHECK(!io::wdu::decode_status(wrong_cmd, state));
 }
 
+std::pair<bool, io::wdu::Frame> decode_single_frame(const std::vector<std::uint8_t> & bytes)
+{
+  io::wdu::Decoder decoder;
+  decoder.feed(bytes.data(), bytes.size());
+  io::wdu::Frame frame;
+  const bool ok = decoder.next(frame);
+  return std::pair<bool, io::wdu::Frame>{ok, frame};
+}
+
+// 检查 Command 编码成 0x0001 后的 flags（只比对协议字段，不限制浮点值）。
+#define CHECK_AIM_FLAGS(command, expected_flags)                                  \
+  do {                                                                            \
+    const auto check_bytes = io::wdu::encode_aim(command);                        \
+    const auto check_decoded = decode_single_frame(check_bytes);                  \
+    if (                                                                          \
+      !check_decoded.first || check_decoded.second.cmd_id != io::wdu::kCmdAim ||  \
+      check_decoded.second.flags != static_cast<std::uint16_t>(expected_flags)) { \
+      std::printf(                                                                \
+        "  [FAIL] %s:%d: encode_aim flags=0x%04X (cmd=0x%04X, ok=%d), expected "  \
+        "0x%04X\n",                                                               \
+        __FILE__, __LINE__, static_cast<unsigned>(check_decoded.second.flags),    \
+        static_cast<unsigned>(check_decoded.second.cmd_id),                       \
+        check_decoded.first ? 1 : 0, static_cast<unsigned>(expected_flags));      \
+      ++failures;                                                                 \
+    }                                                                             \
+  } while (false)
+
+// 无有效控制时 yaw/pitch 必须编码为 0，且整帧字节应与 encode_frame 的零角度帧一致。
+#define CHECK_AIM_ZERO_ANGLES(command, expected_flags)                           \
+  do {                                                                           \
+    const auto check_bytes = io::wdu::encode_aim(command);                       \
+    const auto check_expected = io::wdu::encode_frame(                           \
+      io::wdu::kCmdAim, static_cast<std::uint16_t>(expected_flags),              \
+      {0.0f, 0.0f});                                                             \
+    if (check_bytes != check_expected) {                                         \
+      std::printf(                                                               \
+        "  [FAIL] %s:%d: encode_aim bytes differ from flags=0x%04X zero-angle "  \
+        "frame\n",                                                               \
+        __FILE__, __LINE__, static_cast<unsigned>(expected_flags));              \
+      ++failures;                                                                \
+    }                                                                            \
+  } while (false)
+
 void test_aim_mapping()
 {
   io::Command command;
@@ -271,11 +315,7 @@ void test_aim_mapping()
   command.pitch = -0.25;
 
   auto single = [](const std::vector<std::uint8_t> & bytes) {
-    io::wdu::Decoder decoder;
-    decoder.feed(bytes.data(), bytes.size());
-    io::wdu::Frame frame;
-    const bool ok = decoder.next(frame);
-    return std::pair<bool, io::wdu::Frame>{ok, frame};
+    return decode_single_frame(bytes);
   };
 
   auto frame = io::wdu::encode_aim(command);
@@ -310,6 +350,145 @@ void test_aim_mapping()
   if (decoded.floats.size() == 2) {
     CHECK_NEAR(decoded.floats[0], 0.0, 1e-9);
     CHECK_NEAR(decoded.floats[1], 0.0, 1e-9);
+  }
+}
+
+// keep_friction / 非法角度与 0x0000 / 0x0002 / 0x0006 / 0x0009 完整映射矩阵。
+void test_aim_mapping_matrix()
+{
+  constexpr double kRadToDeg = 57.2957795130823208768;
+
+  // 0x0000 NO_FIRE + NO_TARGET：无控制、无保活；即使误带 fire=true 也不能让下位机开火。
+  {
+    io::Command command;
+    CHECK_AIM_FLAGS(command, 0x0000);
+    CHECK_AIM_ZERO_ANGLES(command, 0x0000);
+
+    command.fire = true;  // control=false 时 fire 无意义
+    CHECK_AIM_FLAGS(command, 0x0000);
+    CHECK_AIM_ZERO_ANGLES(command, 0x0000);
+  }
+
+  // 0x0002 AUTO_AIM + NO_TARGET：保摩擦轮/保链路；不带瞄准角、不开火。
+  {
+    io::Command command;
+    command.keep_friction = true;
+    CHECK_AIM_FLAGS(command, 0x0002);
+    CHECK_AIM_ZERO_ANGLES(command, 0x0002);
+    const auto bytes = io::wdu::encode_aim(command);
+    CHECK(bytes.size() == 18);
+    const auto decoded = decode_single_frame(bytes);
+    CHECK(decoded.first);
+    CHECK(decoded.second.cmd_id == io::wdu::kCmdAim);
+    CHECK(decoded.second.floats.size() == 2);
+    if (decoded.second.floats.size() == 2) {
+      CHECK_NEAR(decoded.second.floats[0], 0.0, 1e-9);
+      CHECK_NEAR(decoded.second.floats[1], 0.0, 1e-9);
+    }
+
+    // control=false + fire=true + keep_friction=true：只允许保活（AUTO_AIM+NO_TARGET），
+    // 绝不能因为 fire=true 变成 AUTO_FIRE。
+    command.fire = true;
+    CHECK_AIM_FLAGS(command, 0x0002);
+    CHECK_AIM_ZERO_ANGLES(command, 0x0002);
+  }
+
+  // 0x0006 AUTO_AIM + CONVERGING：控制云台但不开火；keep_friction=true 不改变瞄准帧。
+  {
+    io::Command command;
+    command.control = true;
+    command.fire = false;
+    command.yaw = 0.5;
+    command.pitch = -0.25;
+    CHECK_AIM_FLAGS(command, 0x0006);
+    const auto decoded = decode_single_frame(io::wdu::encode_aim(command));
+    CHECK(decoded.first);
+    CHECK(decoded.second.floats.size() == 2);
+    if (decoded.second.floats.size() == 2) {
+      CHECK_NEAR(decoded.second.floats[0], -0.25 * kRadToDeg, 1e-3);
+      CHECK_NEAR(decoded.second.floats[1], 0.5 * kRadToDeg, 1e-3);
+    }
+
+    command.keep_friction = true;
+    CHECK_AIM_FLAGS(command, 0x0006);
+  }
+
+  // 0x0009 AUTO_FIRE + READY_TO_FIRE：控制 + 开火；keep_friction 不影响开火帧。
+  {
+    io::Command command;
+    command.control = true;
+    command.fire = true;
+    command.yaw = 0.5;
+    command.pitch = -0.25;
+    CHECK_AIM_FLAGS(command, 0x0009);
+    const auto decoded = decode_single_frame(io::wdu::encode_aim(command));
+    CHECK(decoded.first);
+    CHECK(decoded.second.floats.size() == 2);
+    if (decoded.second.floats.size() == 2) {
+      CHECK_NEAR(decoded.second.floats[0], -0.25 * kRadToDeg, 1e-3);
+      CHECK_NEAR(decoded.second.floats[1], 0.5 * kRadToDeg, 1e-3);
+    }
+
+    command.keep_friction = true;
+    CHECK_AIM_FLAGS(command, 0x0009);
+  }
+
+  // 非法角度（NaN / ±Inf）视为无有效控制；即使 fire=true 也不得开火。
+  // keep_friction=true 时仍应编码为 0x0002（保活），且不能把 NaN/Inf 写进角度；
+  // keep_friction=false 时退化为 0x0000。
+  const double invalid_angles[] = {
+    std::numeric_limits<double>::quiet_NaN(),
+    std::numeric_limits<double>::infinity(),
+    -std::numeric_limits<double>::infinity()};
+  for (const double bad : invalid_angles) {
+    {
+      io::Command command;
+      command.control = true;
+      command.fire = true;
+      command.keep_friction = true;
+      command.yaw = bad;
+      command.pitch = 0.25;
+      CHECK_AIM_FLAGS(command, 0x0002);
+      CHECK_AIM_ZERO_ANGLES(command, 0x0002);
+
+      command.fire = false;
+      CHECK_AIM_FLAGS(command, 0x0002);
+      CHECK_AIM_ZERO_ANGLES(command, 0x0002);
+    }
+    {
+      io::Command command;
+      command.control = true;
+      command.fire = false;
+      command.keep_friction = true;
+      command.yaw = 0.5;
+      command.pitch = bad;
+      CHECK_AIM_FLAGS(command, 0x0002);
+      CHECK_AIM_ZERO_ANGLES(command, 0x0002);
+
+      // 无保活时非法控制退化为 0x0000。
+      command.keep_friction = false;
+      CHECK_AIM_FLAGS(command, 0x0000);
+      CHECK_AIM_ZERO_ANGLES(command, 0x0000);
+
+      // 无控制时非法角度同样不得影响保活帧/空帧。
+      command.control = false;
+      command.fire = true;
+      command.keep_friction = true;
+      CHECK_AIM_FLAGS(command, 0x0002);
+      CHECK_AIM_ZERO_ANGLES(command, 0x0002);
+    }
+  }
+
+  // 两个轴同时非法 + fire=true + keep_friction=true：只能是 0x0002。
+  {
+    io::Command command;
+    command.control = true;
+    command.fire = true;
+    command.keep_friction = true;
+    command.yaw = std::numeric_limits<double>::quiet_NaN();
+    command.pitch = std::numeric_limits<double>::quiet_NaN();
+    CHECK_AIM_FLAGS(command, 0x0002);
+    CHECK_AIM_ZERO_ANGLES(command, 0x0002);
   }
 }
 
@@ -368,6 +547,18 @@ bool wait_until(const std::function<bool()> & predicate, int timeout_ms)
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
   }
   return predicate();
+}
+
+// 从 PTY 主端读一帧 18 字节的 0x0001 自瞄帧；超时或字节无法解码时返回 false。
+bool read_aim_frame(int fd, io::wdu::Frame & frame, int timeout_ms)
+{
+  std::uint8_t buf[18] = {0};
+  if (!read_exact(fd, buf, sizeof(buf), timeout_ms)) return false;
+  const auto decoded =
+    decode_single_frame(std::vector<std::uint8_t>(buf, buf + sizeof(buf)));
+  if (!decoded.first) return false;
+  frame = decoded.second;
+  return true;
 }
 
 struct FdGuard
@@ -533,6 +724,80 @@ void test_gimbal_pty()
     CHECK(std::equal(expected.begin(), expected.end(), received));
   }
 
+  // 完整链路序列：保活(0x0002) -> 瞄准未开火(0x0006) -> 开火(0x0009) -> 目标丢失保活(0x0002)。
+  auto exchange = [&](const io::Command & tx, io::wdu::Frame & out) {
+    gimbal->send(tx);
+    std::uint8_t buf[18] = {0};
+    if (!read_exact(master, buf, sizeof(buf), 2000)) return false;
+    const auto expected = io::wdu::encode_aim(tx);
+    if (!std::equal(expected.begin(), expected.end(), buf)) return false;
+    const auto decoded =
+      decode_single_frame(std::vector<std::uint8_t>(buf, buf + sizeof(buf)));
+    if (!decoded.first) return false;
+    out = decoded.second;
+    return true;
+  };
+
+  io::wdu::Frame seq_frame;
+  io::Command keepalive;
+  keepalive.control = false;
+  keepalive.fire = false;
+  keepalive.keep_friction = true;
+  CHECK(exchange(keepalive, seq_frame));
+  CHECK(seq_frame.cmd_id == io::wdu::kCmdAim);
+  CHECK(seq_frame.flags == 0x0002);
+  CHECK((seq_frame.flags & 0x03u) != io::wdu::kFireAutoFire);
+  CHECK(seq_frame.floats.size() == 2);
+  if (seq_frame.floats.size() == 2) {
+    CHECK_NEAR(seq_frame.floats[0], 0.0, 1e-9);
+    CHECK_NEAR(seq_frame.floats[1], 0.0, 1e-9);
+  }
+
+  io::Command aiming;
+  aiming.control = true;
+  aiming.fire = false;
+  aiming.keep_friction = true;
+  aiming.yaw = 0.5;
+  aiming.pitch = -0.25;
+  CHECK(exchange(aiming, seq_frame));
+  CHECK(seq_frame.cmd_id == io::wdu::kCmdAim);
+  CHECK(seq_frame.flags == 0x0006);
+  CHECK_NEAR(seq_frame.floats[0], -0.25 * 57.29577951308232, 1e-3);
+  CHECK_NEAR(seq_frame.floats[1], 0.5 * 57.29577951308232, 1e-3);
+
+  io::Command firing = aiming;
+  firing.fire = true;
+  CHECK(exchange(firing, seq_frame));
+  CHECK(seq_frame.cmd_id == io::wdu::kCmdAim);
+  CHECK(seq_frame.flags == 0x0009);
+  CHECK((seq_frame.flags & 0x03u) == io::wdu::kFireAutoFire);
+  CHECK(((seq_frame.flags >> 2) & 0x03u) == io::wdu::kTargetReadyToFire);
+
+  // 目标丢失：FireController 发 control=false + keep_friction=true 的保活帧。
+  // 即使误带 fire=true，映射也必须是 AUTO_AIM + NO_TARGET (0x0002)，不能是 AUTO_FIRE。
+  io::Command target_lost;
+  target_lost.control = false;
+  target_lost.fire = true;
+  target_lost.keep_friction = true;
+  CHECK(exchange(target_lost, seq_frame));
+  CHECK(seq_frame.cmd_id == io::wdu::kCmdAim);
+  CHECK(seq_frame.flags == 0x0002);
+  CHECK((seq_frame.flags & 0x03u) != io::wdu::kFireAutoFire);
+  CHECK(seq_frame.floats.size() == 2);
+  if (seq_frame.floats.size() == 2) {
+    CHECK_NEAR(seq_frame.floats[0], 0.0, 1e-9);
+    CHECK_NEAR(seq_frame.floats[1], 0.0, 1e-9);
+  }
+
+  // 无保活且无控制：退回 NO_FIRE + NO_TARGET (0x0000)。
+  io::Command blank;
+  blank.control = false;
+  blank.fire = true;
+  blank.keep_friction = false;
+  CHECK(exchange(blank, seq_frame));
+  CHECK(seq_frame.cmd_id == io::wdu::kCmdAim);
+  CHECK(seq_frame.flags == 0x0000);
+
   // 无 0x0002 帧超过 link_timeout_ms 后状态回落 IDLE。
   const bool timed_out = wait_until(
     [&] { return gimbal->state().mode == io::GimbalMode::IDLE; }, 2000);
@@ -548,6 +813,184 @@ void test_gimbal_pty()
   gimbal.reset(); // 先停线程并关闭 slave，再让 master_guard 关闭
 }
 
+// 保活只在 protocol=seasky 且非 mock 时可能启动；SP / mock 下显式开启必须 no-op。
+void test_heartbeat_guards()
+{
+  {
+    FileGuard config_guard{
+      "/tmp/yc_vision_seasky_hb_mock_" + std::to_string(::getpid()) + ".yaml"};
+    {
+      std::ofstream out(config_guard.path);
+      out << "gimbal:\n"
+          << "  mock: true\n"
+          << "  protocol: seasky\n"
+          << "  angle_mode: relative\n";
+    }
+    io::Gimbal gimbal(config_guard.path);
+    CHECK(!gimbal.heartbeat_enabled());
+    gimbal.set_heartbeat_enabled(true);
+    CHECK(!gimbal.heartbeat_enabled());
+  }
+  {
+    FileGuard config_guard{
+      "/tmp/yc_vision_sp_hb_mock_" + std::to_string(::getpid()) + ".yaml"};
+    {
+      std::ofstream out(config_guard.path);
+      out << "gimbal:\n"
+          << "  mock: true\n"
+          << "  protocol: sp\n";
+    }
+    io::Gimbal gimbal(config_guard.path);
+    gimbal.set_heartbeat_enabled(true);
+    CHECK(!gimbal.heartbeat_enabled());
+  }
+}
+
+// Seasky 链路保活：显式启用后主循环静默 > heartbeat_after_ms 发 0x0002 安全帧，
+// 恢复发送后停止保活；关闭后不再发送。
+void test_gimbal_heartbeat_pty()
+{
+  int master = -1;
+  std::string slave;
+  if (!create_pty(master, slave)) {
+    std::printf("[SKIP] PTY unavailable, skip Gimbal heartbeat test\n");
+    return;
+  }
+  FdGuard master_guard{master};
+
+  FileGuard config_guard{
+    "/tmp/yc_vision_seasky_heartbeat_" + std::to_string(::getpid()) + ".yaml"};
+  {
+    std::ofstream out(config_guard.path);
+    out << "gimbal:\n"
+        << "  mock: false\n"
+        << "  protocol: seasky\n"
+        << "  port: \"" << slave << "\"\n"
+        << "  baud: 921600\n"
+        << "  angle_mode: relative\n"
+        << "  link_timeout_ms: 5000\n"
+        << "  heartbeat_after_ms: 90\n"
+        << "  heartbeat_interval_ms: 45\n"
+        << "  mock_bullet_speed: 25.0\n"
+        << "imu:\n"
+        << "  name: seasky\n";
+  }
+
+  std::unique_ptr<io::Gimbal> gimbal;
+  try {
+    gimbal = std::make_unique<io::Gimbal>(config_guard.path);
+  } catch (const std::exception & e) {
+    std::printf("[FAIL] Gimbal construction failed: %s\n", e.what());
+    ++failures;
+    return;
+  }
+
+  // 默认不启用：心跳必须显式开启。
+  CHECK(!gimbal->heartbeat_enabled());
+
+  // 下位机上报 AUTO_AIM。
+  const std::uint16_t status_flags = static_cast<std::uint16_t>((30u << 8) | (1u << 4));
+  const auto status = io::wdu::encode_frame(0x0002, status_flags, {30, 0, 0, 0, 0, 0});
+  CHECK(write_all(master, status.data(), status.size()));
+  const bool got_active = wait_until(
+    [&] { return gimbal->state().mode == io::GimbalMode::AUTO_AIM; }, 2000);
+  CHECK(got_active);
+
+  // 未显式启用：即使主循环静默 > heartbeat_after_ms 也不得发保活帧。
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+  {
+    io::wdu::Frame unexpected;
+    CHECK(!read_aim_frame(master, unexpected, 100));
+  }
+
+  // 显式开启：静默 > heartbeat_after_ms 后收到 AUTO_AIM + NO_TARGET (0x0002) 安全帧。
+  gimbal->set_heartbeat_enabled(true);
+  CHECK(gimbal->heartbeat_enabled());
+
+  io::wdu::Frame heartbeat;
+  const bool got_hb1 = read_aim_frame(master, heartbeat, 2000);
+  CHECK(got_hb1);
+  if (got_hb1) {
+    CHECK(heartbeat.cmd_id == io::wdu::kCmdAim);
+    CHECK(heartbeat.flags == 0x0002);
+    CHECK((heartbeat.flags & 0x03u) != io::wdu::kFireAutoFire);
+    CHECK(((heartbeat.flags >> 2) & 0x03u) == io::wdu::kTargetNoTarget);
+    CHECK(heartbeat.floats.size() == 2);
+    if (heartbeat.floats.size() == 2) {
+      CHECK_NEAR(heartbeat.floats[0], 0.0, 1e-9);
+      CHECK_NEAR(heartbeat.floats[1], 0.0, 1e-9);
+    }
+  }
+
+  // 继续静默：按 heartbeat_interval_ms 重复发送安全帧（不是一次性帧）。
+  const auto hb1_received = std::chrono::steady_clock::now();
+  io::wdu::Frame heartbeat2;
+  const bool got_hb2 = read_aim_frame(master, heartbeat2, 2000);
+  const auto hb2_received = std::chrono::steady_clock::now();
+  CHECK(got_hb2);
+  if (got_hb2) {
+    CHECK(heartbeat2.cmd_id == io::wdu::kCmdAim);
+    CHECK(heartbeat2.flags == 0x0002);
+  }
+  const double hb_interval_ms =
+    std::chrono::duration<double, std::milli>(hb2_received - hb1_received).count();
+  CHECK(hb_interval_ms >= 20.0);  // 约定 45 ms；宽松下界，避免调度抖动误报
+
+  // 主循环恢复发送：持续每 10 ms 发一帧期间不得再插入心跳帧（最多允许发送前已在途的 1 帧）。
+  io::Command marker;
+  marker.control = true;
+  marker.fire = false;
+  marker.keep_friction = true;
+  marker.yaw = 0.5;
+  marker.pitch = -0.25;
+
+  constexpr int kMarkerFrames = 12;
+  int marker_count = 0;
+  int stray_heartbeats = 0;
+  bool saw_marker = false;
+  for (int i = 0; i < kMarkerFrames; ++i) {
+    gimbal->send(marker);
+    for (int tries = 0; tries < 3; ++tries) {
+      io::wdu::Frame frame;
+      const bool got = read_aim_frame(master, frame, 500);
+      CHECK(got);
+      if (!got) break;
+      if (frame.cmd_id == io::wdu::kCmdAim && frame.flags == 0x0002) {
+        // 恢复发送前已在途的最后一帧心跳；只允许最开始出现。
+        ++stray_heartbeats;
+        continue;
+      }
+      saw_marker = true;
+      ++marker_count;
+      CHECK(frame.cmd_id == io::wdu::kCmdAim);
+      CHECK(frame.flags == 0x0006);
+      CHECK(frame.floats.size() == 2);
+      if (frame.floats.size() == 2) {
+        CHECK_NEAR(frame.floats[0], -0.25 * 57.29577951308232, 1e-3);
+        CHECK_NEAR(frame.floats[1], 0.5 * 57.29577951308232, 1e-3);
+      }
+      break;
+    }
+    if (i + 1 < kMarkerFrames) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+  }
+  CHECK(saw_marker);
+  CHECK(marker_count == kMarkerFrames);
+  CHECK(stray_heartbeats <= 1);
+
+  // 关闭后即使再次静默也不发保活。
+  gimbal->set_heartbeat_enabled(false);
+  CHECK(!gimbal->heartbeat_enabled());
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  {
+    io::wdu::Frame unexpected;
+    CHECK(!read_aim_frame(master, unexpected, 150));
+  }
+
+  gimbal.reset();
+}
+
 }  // namespace
 
 int main()
@@ -560,8 +1003,11 @@ int main()
   test_status_mapping();
   test_attitude_conversion();
   test_aim_mapping();
+  test_aim_mapping_matrix();
   test_config_validation();
   test_gimbal_pty();
+  test_heartbeat_guards();
+  test_gimbal_heartbeat_pty();
 
   if (failures == 0) {
     std::printf("=== wdu_sentry_link_test PASS ===\n");

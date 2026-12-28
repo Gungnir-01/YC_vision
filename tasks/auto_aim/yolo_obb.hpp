@@ -53,10 +53,14 @@ struct YoloObbCandidate
 // 解析 detector.yolo.classes：必须正好包含四类且不重复。
 std::vector<YoloObbClass> parse_yolo_obb_classes(const std::vector<std::string> & names);
 
-// BGR 图 → RGB/0..1 的 NCHW letterbox 张量。
+// BGR 图 → RGB、letterbox、/255 的 NCHW 张量。
+// imagenet_normalize=true 时再按外部 ImageNet mean/std 归一化：当前 pretrain 权重实测
+// 只有加外部归一化才能正常检出（仅 /255 时分数 <0.001）；manifest 里“baked-in”描述与
+// 该权重实际不一致，因此做成配置开关，换模型时按导出脚本重新确认。
 // destination 必须至少有 3*input_width*input_height 个 float。
 YoloObbInput prepare_yolo_obb_input(
-  const cv::Mat & bgr_img, int input_width, int input_height, float * destination);
+  const cv::Mat & bgr_img, int input_width, int input_height, float * destination,
+  bool imagenet_normalize = false);
 
 // 从网络原始输出中筛选候选框；阈值比较使用 score >= score_threshold。
 std::vector<YoloObbCandidate> decode_yolo_obb(

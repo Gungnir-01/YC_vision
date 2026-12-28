@@ -56,6 +56,9 @@ std::vector<std::uint8_t> encode_frame(
 //   floats[0] = pitch（度），floats[1] = yaw（度）；下位机按“相对当前姿态的增量”消费。
 std::vector<std::uint8_t> encode_aim(const Command & command);
 
+// 仅计算 0x0001 的 flags（fire_mode | target_state<<2），供 HUD/测试与 encode_aim 共用。
+std::uint16_t aim_flags(const Command & command);
+
 // 流式解帧器：支持半包、粘包、任意切片与错包后的重新同步。
 class Decoder
 {

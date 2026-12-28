@@ -53,6 +53,7 @@ public:
   bool pose_variants_enabled() const { return pose_variants_; }
 
   const cv::Mat & camera_matrix() const { return camera_matrix_; }
+  const cv::Mat & distort_coeffs() const { return distort_coeffs_; }
 
 private:
   double reprojection_error(

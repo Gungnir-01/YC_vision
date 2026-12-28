@@ -1,5 +1,6 @@
 #include "tasks/auto_aim/aimer.hpp"
 
+#include <algorithm>
 #include <cmath>
 
 #include "tools/atmosphere.hpp"
@@ -100,34 +101,91 @@ Aimer::Aimer(const std::string & config_path)
 
 io::Command Aimer::aim(
   const std::list<Target> & targets, const io::GimbalState & state,
-  const Transform & transform) const
+  const Transform & transform, AimDebug * debug,
+  std::chrono::steady_clock::time_point now) const
 {
-  if (targets.empty()) return {};
+  AimDebug scratch;
+  AimDebug * dbg = debug != nullptr ? debug : &scratch;
+  *dbg = AimDebug{};
+  dbg->auto_fire = auto_fire_;
+  dbg->relative_angles = relative_angles_;
+  dbg->temp_lost_lead = temp_lost_lead_;
+  dbg->max_lead_m = max_lead_m_;
+  dbg->aim_delay_s = aim_delay_;
+
+  if (targets.empty()) {
+    dbg->status = AimStatus::NoTarget;
+    return {};
+  }
 
   const Target & target = targets.front();
-  if (!target.initialized()) return {};
+  if (!target.initialized()) {
+    dbg->status = AimStatus::TargetNotInitialized;
+    return {};
+  }
 
   // 弹速来自下位机；异常值（0、负数、明显不可能）退回 25 m/s。
   // 真实弹速应通过测速仪/弹道试验标定，不能长期用默认值。
   const double bullet_speed = (state.bullet_speed > 10.0 && state.bullet_speed < 40.0)
                                 ? state.bullet_speed
                                 : 25.0;
+  dbg->bullet_speed_mps = bullet_speed;
+  dbg->air_resistance_k = air_resistance_k_;
+  dbg->target_distance_m = target.distance();
+  dbg->target_updated = target.updated();
+  dbg->target_age_s = std::max(0.0, tools::delta_time(now, target.last_update()));
+  dbg->ekf_xyz = target.xyz();
+  dbg->ekf_velocity = target.velocity();
+  dbg->vehicle_mode = target.vehicle_mode();
+  dbg->armor_num = target.armor_count();
+  dbg->selected_armor = target.selected_armor_index();
+  dbg->last_nis = target.last_nis();
+  if (target.vehicle_mode()) {
+    const VehicleState vs = target.predicted_vehicle_state(now);
+    dbg->vehicle_center = vs.center;
+    dbg->vehicle_velocity = vs.velocity;
+    dbg->vehicle_yaw = vs.yaw;
+    dbg->vehicle_yaw_rate = vs.yaw_rate;
+    dbg->vehicle_radius = vs.radius;
+    dbg->vehicle_secondary_radius = vs.secondary_radius;
+    dbg->vehicle_height_offset = vs.height_offset;
+  }
 
-  const auto now = std::chrono::steady_clock::now();
+  // temp_lost 期间默认不做陈旧速度外推（只保持最后有效瞄准点）；
+  // 若 temp_lost_lead=true，则允许整车环模型继续预测，但仍受 max_lead_m 限幅。
+  const bool lead_enabled = target.updated() || temp_lost_lead_;
+  dbg->lead_enabled = lead_enabled;
+  const auto predicted_at = [&](std::chrono::steady_clock::time_point t) {
+    if (!lead_enabled) return target.predicted_aim_xyz(target.last_update());
+    return target.predicted_aim_xyz(t);
+  };
+  const auto held_or_now = lead_enabled ? now : target.last_update();
+  const cv::Vec3d aim_now_xyz = target.predicted_aim_xyz(held_or_now);
+  dbg->ekf_now_xyz = aim_now_xyz;
+  dbg->aim_plate = target.aim_plate_index(held_or_now);
+
+  const auto fill_debug_target = [&]() {
+    if (debug == nullptr) return;
+    dbg->cov_now = target.aim_position_covariance(held_or_now);
+    dbg->cov_aim = dbg->cov_now;
+    // 未来瞄准板轨迹：与 Aimer 相同的时间基准；temp_lost 保持时退化为静止点。
+    const double horizon = std::clamp(std::max(0.4, aim_delay_ + 0.30), 0.4, 1.2);
+    constexpr int kSamples = 21;
+    dbg->target_path_world.clear();
+    dbg->target_path_world.reserve(kSamples);
+    for (int i = 0; i < kSamples; ++i) {
+      const double s = horizon * static_cast<double>(i) / static_cast<double>(kSamples - 1);
+      const auto t = now + std::chrono::microseconds(static_cast<int>(s * 1e6));
+      dbg->target_path_world.push_back(predicted_at(t));
+    }
+  };
+
   const auto base_future =
     now + std::chrono::microseconds(static_cast<int>(aim_delay_ * 1e6));
 
   auto future = base_future;
   double fly_time = 0.0;
   tools::Trajectory trajectory;
-
-  // temp_lost 期间默认不做陈旧速度外推（只保持最后有效瞄准点）；
-  // 若 temp_lost_lead=true，则允许整车环模型继续预测，但仍受 max_lead_m 限幅。
-  const bool lead_enabled = target.updated() || temp_lost_lead_;
-  const auto predicted_at = [&](std::chrono::steady_clock::time_point t) {
-    if (!lead_enabled) return target.predicted_aim_xyz(target.last_update());
-    return target.predicted_aim_xyz(t);
-  };
 
   // 迭代“预测时刻 + 飞行时间”：
   //   先预测未来位置 -> 解弹道得到飞行时间 -> 把预测时刻再往后推飞行时间
@@ -139,6 +197,8 @@ io::Command Aimer::aim(
     if (trajectory.unsolvable) {
       tools::logger()->debug(
         "[Aimer] unsolvable trajectory: d={:.2f} m, h={:.2f} m", horizontal, predicted[2]);
+      dbg->status = AimStatus::UnsolvableTrajectory;
+      fill_debug_target();
       return {};
     }
 
@@ -152,25 +212,39 @@ io::Command Aimer::aim(
   }
 
   cv::Vec3d predicted = predicted_at(future);
+  const cv::Vec3d predicted_raw = predicted;
+  dbg->predicted_raw_xyz = predicted_raw;
+  dbg->lead_enabled = lead_enabled;
+
   // 保护性限幅：预测点相对当前瞄准点的提前量不超过 max_lead_m。
   // 防止坏关联/坏速度把 yaw 命令瞬间甩到很远；<=0 表示不限制。
   // 注意：temp_lost 且 temp_lost_lead=false 时 predicted 保持 last_update 的
   // 瞄准点（不随时间外推），此时不能再拿 predicted_aim_xyz(now) 当基准做
   // 限幅，否则会把陈旧的 now 外推点重新拉回命令里，违背 temp_lost_lead=false。
+  dbg->lead_raw_m = cv::norm(predicted_raw - aim_now_xyz);
   if (max_lead_m_ > 0.0 && lead_enabled) {
-    const cv::Vec3d aim_now = target.predicted_aim_xyz(now);
-    const cv::Vec3d lead = predicted - aim_now;
+    const cv::Vec3d lead = predicted - aim_now_xyz;
     const double lead_norm = cv::norm(lead);
     if (lead_norm > max_lead_m_) {
-      predicted = aim_now + lead * (max_lead_m_ / lead_norm);
+      predicted = aim_now_xyz + lead * (max_lead_m_ / lead_norm);
+      dbg->lead_clamped = true;
       tools::logger()->debug(
         "[Aimer] lead clamped {:.2f} -> {:.2f} m (updated={})", lead_norm, max_lead_m_,
         target.updated());
     }
   }
+  dbg->lead_clamped_m = cv::norm(predicted - aim_now_xyz);
   const double horizontal = std::hypot(predicted[0], predicted[1]);
   trajectory = tools::Trajectory(bullet_speed, horizontal, predicted[2], air_resistance_k_);
-  if (trajectory.unsolvable) return {};
+  if (trajectory.unsolvable) {
+    dbg->status = AimStatus::UnsolvableTrajectory;
+    fill_debug_target();
+    return {};
+  }
+  dbg->fly_time_s = fly_time;
+  dbg->lead_from_now_s = aim_delay_ + fly_time;
+  dbg->lead_time_s = dbg->target_age_s + dbg->lead_from_now_s;
+  dbg->launch_pitch_rad = trajectory.pitch;
 
   // 期望方向在世界系：
   //   yaw = atan2(y, x)
@@ -213,10 +287,61 @@ io::Command Aimer::aim(
   const double tolerance =
     target.distance() < judge_distance_ ? first_tolerance_ : second_tolerance_;
 
-  if (
-    auto_fire_ && target.updated() && std::abs(command_yaw_error) < tolerance &&
-    std::abs(command_pitch_error) < tolerance) {
+  const bool yaw_ok = std::abs(command_yaw_error) < tolerance;
+  const bool pitch_ok = std::abs(command_pitch_error) < tolerance;
+  if (auto_fire_ && target.updated() && yaw_ok && pitch_ok) {
     command.fire = true;
+  }
+
+  // 填写 AimDebug 成功路径（采样/协方差只在外部请求 debug 时计算）。
+  dbg->status = AimStatus::Ok;
+  dbg->control = command.control;
+  dbg->fire_request = command.fire;
+  dbg->trajectory_ok = true;
+  dbg->yaw_ok = yaw_ok;
+  dbg->pitch_ok = pitch_ok;
+  dbg->near_distance = target.distance() < judge_distance_;
+  dbg->aim_point_world = predicted;
+  dbg->lead_world = predicted - aim_now_xyz;
+  dbg->gimbal_yaw_rad = current_yaw;
+  dbg->gimbal_pitch_rad = current_pitch;
+  dbg->command_yaw_rad = command.yaw;
+  dbg->command_pitch_rad = command.pitch;
+  dbg->yaw_error_rad = command_yaw_error;
+  dbg->pitch_error_rad = command_pitch_error;
+  dbg->tolerance_rad = tolerance;
+  if (lead_enabled) dbg->aim_plate = target.aim_plate_index(future);
+  if (debug != nullptr) {
+    dbg->cov_now = target.aim_position_covariance(held_or_now);
+    dbg->cov_aim = target.aim_position_covariance(lead_enabled ? future : target.last_update());
+    // 与 Aimer 完全一致的未来轨迹采样。
+    const double horizon =
+      std::clamp(std::max(0.4, dbg->lead_from_now_s + 0.30), 0.4, 1.2);
+    constexpr int kSamples = 21;
+    dbg->target_path_world.clear();
+    dbg->target_path_world.reserve(kSamples);
+    for (int i = 0; i < kSamples; ++i) {
+      const double s = horizon * static_cast<double>(i) / static_cast<double>(kSamples - 1);
+      const auto t = now + std::chrono::microseconds(static_cast<int>(s * 1e6));
+      dbg->target_path_world.push_back(predicted_at(t));
+    }
+    // 从云台旋转中心（世界原点）沿实际发射方向采样的弹道弧，末点=最终瞄准点。
+    const auto samples =
+      tools::sample_ballistic(bullet_speed, trajectory.pitch, air_resistance_k_, fly_time, 25);
+    dbg->ballistic_world.clear();
+    dbg->ballistic_world.reserve(samples.size());
+    for (const auto & sample : samples) {
+      dbg->ballistic_world.push_back(cv::Vec3d(
+        sample.horizontal * std::cos(desired_yaw), sample.horizontal * std::sin(desired_yaw),
+        sample.height));
+    }
+    if (target.vehicle_mode()) {
+      const VehicleState vs = target.predicted_vehicle_state(held_or_now);
+      dbg->vehicle_center = vs.center;
+      dbg->vehicle_velocity = vs.velocity;
+      dbg->vehicle_yaw = vs.yaw;
+      dbg->vehicle_yaw_rate = vs.yaw_rate;
+    }
   }
 
   tools::logger()->debug(

@@ -121,7 +121,7 @@ std::vector<std::uint8_t> encode_frame(
   return frame;
 }
 
-std::vector<std::uint8_t> encode_aim(const Command & command)
+std::uint16_t aim_flags(const Command & command)
 {
   const bool control =
     command.control && std::isfinite(command.yaw) && std::isfinite(command.pitch);
@@ -136,11 +136,22 @@ std::vector<std::uint8_t> encode_aim(const Command & command)
       fire_mode = kFireAutoAim;
       target_state = kTargetConverging;
     }
+  } else if (command.keep_friction) {
+    // WDU 下位机只有 AUTO_AIM/AUTO_FIRE 才保持摩擦轮；无有效瞄准时用
+    // AUTO_AIM + NO_TARGET 保摩擦轮，同时让下位机冻结云台目标角。
+    fire_mode = kFireAutoAim;
+    target_state = kTargetNoTarget;
   }
 
   // target_type = 0（当前 Command 不携带目标类型）。
-  const std::uint16_t flags =
-    static_cast<std::uint16_t>((fire_mode & 0x03u) | ((target_state & 0x03u) << 2));
+  return static_cast<std::uint16_t>((fire_mode & 0x03u) | ((target_state & 0x03u) << 2));
+}
+
+std::vector<std::uint8_t> encode_aim(const Command & command)
+{
+  const bool control =
+    command.control && std::isfinite(command.yaw) && std::isfinite(command.pitch);
+  const std::uint16_t flags = aim_flags(command);
 
   const float pitch_deg =
     control ? static_cast<float>(command.pitch * kRadToDeg) : 0.0f;

@@ -11,6 +11,8 @@ add_library(auto_aim STATIC
   target.cpp
   tracker.cpp
   aimer.cpp
+  projection.cpp
+  fire_controller.cpp
 )
 
 target_include_directories(auto_aim PUBLIC ${PROJECT_SOURCE_DIR})

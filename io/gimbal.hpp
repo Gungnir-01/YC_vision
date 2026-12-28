@@ -80,6 +80,13 @@ public:
   // Seasky 下位机按相对增量消费 yaw/pitch（度），因此 gimbal.angle_mode 必须是 relative。
   void send(const Command & command);
 
+  // Seasky 链路保活：主循环超过 heartbeat_after_ms 未发 0x0001 时，后台发送
+  // AUTO_AIM + NO_TARGET（停拨弹、保摩擦轮、保链路）。只读预览/未接管时应关闭。
+  // 仅在 protocol=seasky 且非 mock 时实际生效；SP/mock 为 no-op。
+  void set_heartbeat_enabled(bool enabled);
+  bool heartbeat_enabled() const { return heartbeat_enabled_.load(); }
+  bool heartbeat_active() const { return heartbeat_active_.load(); }
+
 private:
   enum class Protocol
   {
@@ -94,6 +101,7 @@ private:
   };
 
   void read_thread();
+  void heartbeat_thread();
   void read_thread_sp();
   void read_thread_seasky();
   void push_attitude(
@@ -101,6 +109,7 @@ private:
 
   Serial serial_;
   std::thread thread_;
+  std::thread heartbeat_thread_;
   std::atomic<bool> quit_{false};
 
   mutable std::mutex mutex_;
@@ -118,6 +127,14 @@ private:
 
   bool mock_ = false;
   unsigned long long send_count_ = 0;
+
+  // ---- Seasky 链路保活 ----
+  std::mutex write_mutex_;
+  int heartbeat_after_ms_ = 60;
+  int heartbeat_interval_ms_ = 40;
+  std::atomic<bool> heartbeat_enabled_{false};
+  std::atomic<bool> heartbeat_active_{false};
+  std::chrono::steady_clock::time_point last_send_time_{};
 };
 }  // namespace io
 

@@ -12,7 +12,10 @@
 #include <vector>
 
 #include "io/command.hpp"
+#include "tasks/auto_aim/aim_debug.hpp"
 #include "tasks/auto_aim/armor.hpp"
+#include "tasks/auto_aim/fire_controller.hpp"
+#include "tasks/auto_aim/projection.hpp"
 #include "tasks/auto_aim/target.hpp"
 #include "tasks/auto_aim/tracker.hpp"
 
@@ -27,6 +30,28 @@ struct Info
   double fps = 0.0;
   double latency_ms = -1.0; // <0 表示当前没有视觉延迟数据（如 IDLE）
   double distance_m = 0.0;
+  // 可选：HUD 追加开火/发送状态；旧调用方留空即可。
+  std::string fire_mode;       // NO_FIRE / AUTO_AIM / AUTO_FIRE
+  bool friction_on = false;    // 仅按上行命令推断；下位机无反馈
+  bool send_enabled = true;
+};
+
+// 实时 EKF/提前弹道/开火/链路叠加层（只读；指针在 draw() 期间有效）。
+// 由 sentry_main / infantry_main / auto_aim_offline_test / preview_serial 填充。
+struct DebugOverlay
+{
+  const auto_aim::AimDebug * aim = nullptr;
+  const auto_aim::Projection * projection = nullptr;
+  const auto_aim::FireStatus * fire = nullptr;
+
+  // 发送/链路状态（HUD 的 TX 层；下位机执行层无反馈，单独标明 n/a）
+  bool tx_enabled = true;          // 当前允许发送 0x0001
+  double tx_hz = 0.0;              // 实际发送频率；0=每相机帧
+  double tx_age_ms = -1.0;         // 距最近一次发送的毫秒数；<0 表示尚未发送
+  int tx_fire_mode = -1;           // 最近一次发送的 fire_mode（-1=未发）
+  int tx_target_state = -1;        // 最近一次发送的 target_state
+  bool heartbeat_enabled = false;
+  bool heartbeat_active = false;
 };
 
 // 在 img 上绘制：
@@ -42,11 +67,13 @@ void draw(
   const io::Command & command, const Info & info);
 
 // 多目标版本：额外传入 Tracker::tracks()，用于显示其余目标与选中目标编号/兵种。
+// overlay 非空时绘制 EKF 提前量/弹道/开火/链路叠加层与右侧面板；为空保持旧行为。
 void draw(
   cv::Mat & img, const std::list<auto_aim::Armor> & armors,
   const auto_aim::Armor * locked_armor, const std::list<auto_aim::Target> & targets,
   const io::Command & command, const Info & info,
-  const std::vector<auto_aim::TrackInfo> & tracks);
+  const std::vector<auto_aim::TrackInfo> & tracks,
+  const DebugOverlay * overlay = nullptr);
 
 // 打开/刷新 OpenCV 窗口；返回 false 表示用户按 q/ESC 或关闭了窗口。
 bool show(cv::Mat & img, const std::string & window_name);

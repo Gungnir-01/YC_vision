@@ -38,6 +38,8 @@
 #include "io/command.hpp"
 #include "src/aim_view.hpp"
 #include "tasks/auto_aim/aimer.hpp"
+#include "tasks/auto_aim/fire_controller.hpp"
+#include "tasks/auto_aim/projection.hpp"
 #include "tasks/auto_aim/detector.hpp"
 #include "tasks/auto_aim/solver.hpp"
 #include "tasks/auto_aim/tracker.hpp"
@@ -63,6 +65,7 @@ int main(int argc, char ** argv)
   bool rotate_180 = false;
   bool paced = false;
   double fixed_fps = 0.0;
+  std::string save_frame_path;
   for (int i = 3; i < argc; ++i) {
     const std::string flag = argv[i];
     if (flag == "--display") {
@@ -71,6 +74,10 @@ int main(int argc, char ** argv)
       rotate_180 = true;
     } else if (flag == "--paced") {
       paced = true;
+    } else if (flag == "--save-frame" && i + 1 < argc) {
+      save_frame_path = argv[++i];
+    } else if (flag.rfind("--save-frame=", 0) == 0) {
+      save_frame_path = flag.substr(13);
     } else if (flag.rfind("--fixed-fps=", 0) == 0) {
       fixed_fps = std::atof(flag.substr(12).c_str());
     } else if (flag == "--fixed-fps" && i + 1 < argc) {
@@ -197,7 +204,10 @@ int main(int argc, char ** argv)
         if (selected >= 0) selected_track_ids.insert(selected);
       }
 
-      const io::Command command = aimer.aim(targets, state, transform);
+      const auto aim_now = std::chrono::steady_clock::now();
+      auto_aim::AimDebug aim_debug;
+      const io::Command command = aimer.aim(targets, state, transform, &aim_debug, aim_now);
+      aim_debug.track_id = tracker.selected_track_id();
       if (command.control) ++control_frames;
       if (command.fire) ++fire_frames;
       if (targets.size() > 0) {
@@ -207,7 +217,8 @@ int main(int argc, char ** argv)
         if (yaw_deg > 10.0) ++yaw_gt10;
       }
 
-      if (display) {
+      const bool render = display || !save_frame_path.empty();
+      if (render) {
         aim_view::Info info;
         info.robot = "OFFLINE";
         info.gimbal_mode = "AUTO_AIM";
@@ -216,9 +227,26 @@ int main(int argc, char ** argv)
         info.fps = display_fps;
         info.latency_ms = -1.0; // 离线回放没有真实相机延迟
         info.distance_m = targets.empty() ? 0.0 : targets.front().distance();
+        info.send_enabled = false;
+
+        auto_aim::FireStatus fire_status;
+        fire_status.fire = command.fire;
+        fire_status.eligible = command.fire;
+        fire_status.auto_fire = aim_debug.auto_fire;
+        fire_status.reason = command.fire ? auto_aim::FireReason::Firing : auto_aim::FireReason::Idle;
+        auto_aim::Projection projection(
+          solver.camera_matrix(), solver.distort_coeffs(), transform, img.size());
+        aim_view::DebugOverlay overlay;
+        overlay.aim = &aim_debug;
+        overlay.projection = &projection;
+        overlay.fire = &fire_status;
+        overlay.tx_enabled = false;
+        overlay.heartbeat_enabled = false;
         aim_view::draw(
-          img, armors, tracker.tracked_armor(), targets, command, info, tracker.tracks());
-        if (!aim_view::show(img, "YC_vision Offline [q/ESC]")) break;
+          img, armors, tracker.tracked_armor(), targets, command, info, tracker.tracks(),
+          &overlay);
+        if (!save_frame_path.empty()) cv::imwrite(save_frame_path, img);
+        if (display && !aim_view::show(img, "YC_vision Offline [q/ESC]")) break;
       }
     }
 

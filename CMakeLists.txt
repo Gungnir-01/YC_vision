@@ -64,7 +64,7 @@ add_subdirectory(io)
 add_subdirectory(tasks/auto_aim)
 
 # 实时调试窗口：相机画面 + 候选/锁定目标 + HUD（--display）
-add_library(aim_view STATIC src/aim_view.cpp)
+add_library(aim_view STATIC src/aim_view.cpp src/aim_overlay.cpp)
 target_include_directories(aim_view PUBLIC ${PROJECT_SOURCE_DIR})
 target_link_libraries(aim_view PUBLIC auto_aim io tools ${OpenCV_LIBS})
 yc_enable_warnings(aim_view)
@@ -117,6 +117,20 @@ add_executable(wdu_sentry_link_test tests/wdu_sentry_link_test.cpp)
 target_link_libraries(wdu_sentry_link_test PRIVATE io tools ${OpenCV_LIBS} Threads::Threads)
 yc_enable_warnings(wdu_sentry_link_test)
 
+add_executable(fire_controller_test tests/fire_controller_test.cpp)
+target_link_libraries(fire_controller_test PRIVATE auto_aim io tools ${OpenCV_LIBS} Threads::Threads)
+yc_enable_warnings(fire_controller_test)
+
+add_executable(aim_debug_test tests/aim_debug_test.cpp)
+target_link_libraries(aim_debug_test PRIVATE auto_aim io tools ${OpenCV_LIBS} Threads::Threads)
+target_compile_definitions(aim_debug_test PRIVATE YC_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+yc_enable_warnings(aim_debug_test)
+
+add_executable(aim_view_overlay_test tests/aim_view_overlay_test.cpp)
+target_link_libraries(aim_view_overlay_test PRIVATE aim_view auto_aim io tools ${OpenCV_LIBS} Threads::Threads)
+target_compile_definitions(aim_view_overlay_test PRIVATE YC_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+yc_enable_warnings(aim_view_overlay_test)
+
 add_test(NAME unit_test COMMAND unit_test)
 add_test(NAME solver_pose_test COMMAND solver_pose_test)
 add_test(NAME pipeline_test COMMAND pipeline_test)
@@ -124,6 +138,9 @@ add_test(NAME camera_rotate_180_test COMMAND camera_rotate_180_test)
 add_test(NAME infantry_mock COMMAND infantry_main configs/infantry.yaml --frames=300 --log-level=warn)
 add_test(NAME sentry_mock COMMAND sentry_main configs/sentry.yaml --frames=300 --log-level=warn)
 add_test(NAME wdu_sentry_link_test COMMAND wdu_sentry_link_test)
+add_test(NAME fire_controller_test COMMAND fire_controller_test)
+add_test(NAME aim_debug_test COMMAND aim_debug_test)
+add_test(NAME aim_view_overlay_test COMMAND aim_view_overlay_test)
 add_test(NAME yolo_obb_test COMMAND yolo_obb_test)
 
 set_tests_properties(unit_test PROPERTIES WORKING_DIRECTORY ${PROJECT_SOURCE_DIR} TIMEOUT 60)
@@ -133,11 +150,18 @@ set_tests_properties(camera_rotate_180_test PROPERTIES WORKING_DIRECTORY ${PROJE
 set_tests_properties(infantry_mock PROPERTIES WORKING_DIRECTORY ${PROJECT_SOURCE_DIR} TIMEOUT 60)
 set_tests_properties(sentry_mock PROPERTIES WORKING_DIRECTORY ${PROJECT_SOURCE_DIR} TIMEOUT 60)
 set_tests_properties(wdu_sentry_link_test PROPERTIES WORKING_DIRECTORY ${PROJECT_SOURCE_DIR} TIMEOUT 30)
+set_tests_properties(fire_controller_test PROPERTIES WORKING_DIRECTORY ${PROJECT_SOURCE_DIR} TIMEOUT 60)
+set_tests_properties(aim_debug_test PROPERTIES WORKING_DIRECTORY ${PROJECT_SOURCE_DIR} TIMEOUT 60)
+set_tests_properties(aim_view_overlay_test PROPERTIES WORKING_DIRECTORY ${PROJECT_SOURCE_DIR} TIMEOUT 60)
 set_tests_properties(yolo_obb_test PROPERTIES WORKING_DIRECTORY ${PROJECT_SOURCE_DIR} TIMEOUT 30)
 
 add_executable(auto_aim_offline_test tests/auto_aim_offline_test.cpp)
 target_link_libraries(auto_aim_offline_test PRIVATE aim_view auto_aim io tools ${OpenCV_LIBS} Threads::Threads)
 yc_enable_warnings(auto_aim_offline_test)
+
+add_executable(hybrid_roi_probe tests/hybrid_roi_probe.cpp)
+target_link_libraries(hybrid_roi_probe PRIVATE auto_aim tools ${OpenCV_LIBS} Threads::Threads)
+yc_enable_warnings(hybrid_roi_probe)
 
 add_executable(camera_record_test tests/camera_record_test.cpp)
 target_link_libraries(camera_record_test PRIVATE io tools ${OpenCV_LIBS} Threads::Threads)

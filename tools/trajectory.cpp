@@ -179,4 +179,49 @@ Trajectory::Trajectory(double v0, double d, double h, double k)
     unsolvable = false;
   }
 }
+
+std::vector<BallisticSample> sample_ballistic(
+  double v0, double pitch_up, double k, double fly_time, int n)
+{
+  std::vector<BallisticSample> samples;
+  if (
+    !std::isfinite(v0) || v0 <= 1.0 || !std::isfinite(pitch_up) || !std::isfinite(k) ||
+    !std::isfinite(fly_time) || fly_time <= 0.0 || n < 2) {
+    return samples;
+  }
+  if (k < 0.0) k = 0.0;
+
+  const double cos_pitch = std::cos(pitch_up);
+  const double sin_pitch = std::sin(pitch_up);
+  samples.reserve(static_cast<std::size_t>(n));
+  for (int i = 0; i < n; ++i) {
+    const double t = fly_time * static_cast<double>(i) / static_cast<double>(n - 1);
+    BallisticSample sample;
+    sample.time = t;
+    if (k < 1e-9) {
+      sample.horizontal = v0 * cos_pitch * t;
+      sample.height = v0 * sin_pitch * t - 0.5 * GRAVITY * t * t;
+    } else {
+      const double u = k * t;
+      double phi1 = 1.0;  // (1 - e^-u) / u
+      double psi = 0.0;   // (phi1 - 1) / u
+      if (u < 1e-4) {
+        // 小 k 时用级数，避免 (1-e^-u)/u 与 (phi1-1)/u 的抵消误差。
+        const double u2 = u * u;
+        const double u3 = u2 * u;
+        const double u4 = u3 * u;
+        phi1 = 1.0 - u / 2.0 + u2 / 6.0 - u3 / 24.0 + u4 / 120.0;
+        psi = -1.0 / 2.0 + u / 6.0 - u2 / 24.0 + u3 / 120.0 - u4 / 720.0;
+      } else {
+        phi1 = -std::expm1(-u) / u;
+        psi = (phi1 - 1.0) / u;
+      }
+      sample.horizontal = v0 * cos_pitch * t * phi1;
+      sample.height =
+        v0 * sin_pitch * t * phi1 + GRAVITY * t * t * psi;
+    }
+    samples.push_back(sample);
+  }
+  return samples;
+}
 }  // namespace tools

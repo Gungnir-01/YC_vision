@@ -2,6 +2,8 @@
 #ifndef TOOLS__TRAJECTORY_HPP
 #define TOOLS__TRAJECTORY_HPP
 
+#include <vector>
+
 namespace tools
 {
 // 弹道解：给定初速、水平距离、目标相对高度，求抬头角和飞行时间。
@@ -27,6 +29,21 @@ struct Trajectory
   // k : 线性阻力系数 1/s；k=0 表示真空弹道，保留原闭式解
   Trajectory(double v0, double d, double h, double k = 0.0);
 };
+
+// 弹道采样点：相对枪口原点的水平距离与高度（m）。
+// 与 Trajectory 使用同一线性阻力模型与重力常量；用于把 EKF 提前弹道画到屏幕上。
+struct BallisticSample
+{
+  double time = 0.0;      // s
+  double horizontal = 0.0; // m
+  double height = 0.0;     // m，向上为正
+};
+
+// 在 [0, fly_time] 上等间隔采样 n 个点（n>=2）。真空/阻力均使用与
+// Trajectory 代数一致的解析式；小 k 用级数展开避免数值抵消。
+// 首点 (0,0,0)，末点 (d, h)（与 Trajectory 的命中点一致）。
+std::vector<BallisticSample> sample_ballistic(
+  double v0, double pitch_up, double k, double fly_time, int n = 25);
 }  // namespace tools
 
 #endif  // TOOLS__TRAJECTORY_HPP
