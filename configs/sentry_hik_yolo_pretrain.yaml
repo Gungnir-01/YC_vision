@@ -7,8 +7,8 @@
 # 哨兵 YOLO-OBB 插件配置：MobileNetV3-Small + YOLOv8-OBB + OpenVINO
 #
 # 这个配置用于训练数据采集和 YOLO 后端实测，不影响 configs/sentry_hik.yaml 的
-# 传统 120 fps 基线。相机曝光/增益/帧率是 2026-12-27 在当前低照度实验室
-# 实测选出的值（40 fps / 16 ms / 12 dB）；换场地后需重新确认并重新采数据。
+# 传统 120 fps 基线。相机曝光/增益/帧率：2026-12-29 按实车强光设为
+# 40 fps / 5 ms（5000 us）/ 10 dB；室内暗场会偏暗，换场地后需重新确认并重采数据。
 # 参数调整详见 docs/YOLO插件训练与部署.md。
 #
 # 默认 gimbal.mock=true、aimer.auto_fire=false，用于无开火验证。上实车时
@@ -48,16 +48,16 @@ camera:
   # 相机倒置安装：采集线程把原始帧旋转 180° 后再送入检测/显示/录像；
   # transform 内参/畸变按旋转后的正立画面标定（见下方 transform 注释）。
   rotate_180: true
-  exposure_ms: 16.0
-  gain: 12.0
+  exposure_ms: 5.0
+  gain: 10.0
   hikrobot:
     device_index: 0            # 多相机时用 serial_number 指定更可靠
     serial_number: "DB3862068"  # 新相机（2026-12-27）；清空则按 device_index 自动选择
     width: 1440
     height: 1080
-    fps: 40                    # 实测：兼顾亮度与运动拖影；YOLO 推理目标 20~30 fps
-    exposure_us: 16000         # 实测：40 fps + 16 ms + 12 dB 画面均值约 55/255
-    gain_db: 12.0              # 相机实测上限就是 12 dB（写 18/24 会被钳位到 12）
+    fps: 40                    # 保持 40 fps（帧周期 25 ms，5 ms 曝光可用；YOLO 推理目标 20~30 fps）
+    exposure_us: 5000          # 2026-12-29 实车强光：5 ms（5000 us）/ 10 dB；室内会偏暗
+    gain_db: 10.0              # 10 dB（上限 12 dB）
     pixel_format: BayerRG8     # 彩色相机原生 Bayer；不要用 BGR8 浪费 USB3 带宽
     timeout_ms: 1000
     image_node_num: 4

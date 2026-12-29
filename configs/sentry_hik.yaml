@@ -24,16 +24,16 @@ camera:
   # 相机倒置安装：采集线程把原始帧旋转 180° 后再送入检测/显示/录像；
   # transform 内参/畸变按旋转后的正立画面标定（见下方 transform 注释）。
   rotate_180: true
-  exposure_ms: 2.0
-  gain: 0.0
+  exposure_ms: 5.0
+  gain: 10.0
   hikrobot:
     device_index: 0            # 多相机时用 serial_number 指定更可靠
     serial_number: "DB3862068"  # 新相机（2026-12-27）；清空则按 device_index 自动选择
     width: 1440
     height: 1080
     fps: 120                   # CS016 全分辨率最高约 249 fps；NUC 上先跑 120
-    exposure_us: 2000          # 2 ms，锁死；根据场地调
-    gain_db: 0.0               # 先 0 dB，避免噪声
+    exposure_us: 5000          # 2026-12-29 强光设置：5 ms（5000 us）；帧周期 8.33 ms
+    gain_db: 10.0              # 10 dB（上限 12 dB）；强光下压曝光、增益留余量
     pixel_format: BayerRG8     # 彩色相机原生 Bayer；不要用 BGR8 浪费 USB3 带宽
     timeout_ms: 1000
     image_node_num: 4
