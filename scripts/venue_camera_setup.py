@@ -425,6 +425,8 @@ def apply_traditional(
     det["threshold"] = float(threshold)
     det["min_armor_ratio"] = float(min_ratio)
     det["max_armor_ratio"] = float(max_ratio)
+    # 灯条级反光抑制：下方反光与上方真灯条水平对齐时忽略下方灯条（2026-12-29）。
+    det["suppress_reflections"] = True
 
 
 def yolo_template() -> dict[str, Any]:
@@ -518,6 +520,7 @@ def build_eval_config(
         td["threshold"] = 180.0
         td["min_armor_ratio"] = 1.5
         td["max_armor_ratio"] = 3.6
+        td["suppress_reflections"] = True
     else:
         apply_traditional(cfg, channel, threshold, min_ratio, max_ratio)
     return cfg
@@ -1239,6 +1242,7 @@ def stage_generate(
         td["threshold"] = 180.0
         td["min_armor_ratio"] = 1.5
         td["max_armor_ratio"] = 3.6
+        td["suppress_reflections"] = True
     else:
         apply_traditional(
             cfg,

@@ -59,6 +59,10 @@ transform:
   R_gimbal2imubody: [1, 0, 0, 0, 1, 0, 0, 0, 1]
 
 detector:
+  # 灯条级地面反光抑制（2026-12-29）：下方灯条若与上方真灯条 x 对齐、
+  # 长度/角度/垂直间距符合镜像反光特征，则忽略下方灯条；配对前去除。
+  suppress_reflections: true   # 下方灯条与上方真灯条水平对齐/长度/角度/间距匹配时忽略下方（反光）
+  # 反光参数缺省：max_dx_ratio=0.35, gap=1.2..6.5x, length_ratio=0.45..1.15, angle_tol=20deg
   threshold: 150
   max_angle_error: 45
   min_lightbar_ratio: 1.5

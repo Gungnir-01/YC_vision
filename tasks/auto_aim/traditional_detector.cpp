@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <iterator>
+#include <numeric>
 #include <vector>
 
 #include "tasks/auto_aim/detector.hpp"
@@ -37,6 +38,88 @@
 
 namespace auto_aim
 {
+namespace
+{
+double wrap_angle(double a)
+{
+  while (a > CV_PI) a -= 2.0 * CV_PI;
+  while (a < -CV_PI) a += 2.0 * CV_PI;
+  return a;
+}
+}  // namespace
+
+std::size_t suppress_reflection_lightbars(
+  std::list<Lightbar> & lightbars, const ReflectionSuppressionParams & params)
+{
+  if (!params.enabled || lightbars.size() < 2) return 0;
+
+  std::vector<Lightbar *> bars;
+  bars.reserve(lightbars.size());
+  for (auto & bar : lightbars) bars.push_back(&bar);
+
+  // 从画面上方到下方处理：先确定真灯条，再判断其下方是否有镜像反光；
+  // 已被标记为反光的灯条不再作为其他灯条的“上方真灯条”，避免三连反光误保留。
+  std::vector<std::size_t> order(bars.size());
+  std::iota(order.begin(), order.end(), 0);
+  std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
+    if (bars[a]->center.y != bars[b]->center.y) return bars[a]->center.y < bars[b]->center.y;
+    return bars[a]->center.x < bars[b]->center.x;
+  });
+
+  const double angle_tol = tools::deg2rad(std::max(0.0, params.angle_tol_deg));
+  std::vector<bool> remove(bars.size(), false);
+  std::size_t removed = 0;
+
+  for (std::size_t oi = 0; oi < order.size(); ++oi) {
+    const std::size_t lower_idx = order[oi];
+    if (remove[lower_idx]) continue;
+    const Lightbar & lower = *bars[lower_idx];
+    if (lower.length <= 0.0) continue;
+
+    for (std::size_t oj = 0; oj < oi; ++oj) {
+      const std::size_t upper_idx = order[oj];
+      if (remove[upper_idx]) continue;
+      const Lightbar & upper = *bars[upper_idx];
+      if (upper.length <= 0.0) continue;
+      if (lower.color != upper.color) continue;
+
+      const double dy = lower.center.y - upper.center.y;
+      if (dy < params.gap_min_ratio * upper.length) continue;
+      if (dy > params.gap_max_ratio * upper.length) continue;
+
+      // 水平对称：镜像反光与真灯条 x 近似对齐；远处灯条短，绝对容差至少 4 px。
+      const double dx = std::abs(lower.center.x - upper.center.x);
+      const double dx_tol = std::max(4.0, params.max_dx_ratio * upper.length);
+      if (dx > dx_tol) continue;
+
+      // 反光通常略短于真灯条；同样长度/略被高光拉长也允许，但明显更长的不算。
+      const double length_ratio = lower.length / upper.length;
+      if (length_ratio < params.length_ratio_min) continue;
+      if (length_ratio > params.length_ratio_max) continue;
+
+      // 两根灯条都应接近竖直且方向一致。
+      if (std::abs(wrap_angle(lower.angle - upper.angle)) > angle_tol) continue;
+
+      remove[lower_idx] = true;
+      ++removed;
+      break;
+    }
+  }
+
+  if (removed == 0) return 0;
+
+  std::size_t idx = 0;
+  for (auto it = lightbars.begin(); it != lightbars.end();) {
+    if (remove[idx]) {
+      it = lightbars.erase(it);
+    } else {
+      ++it;
+    }
+    ++idx;
+  }
+  return removed;
+}
+
 TraditionalDetector::TraditionalDetector(const std::string & config_path)
 {
   const auto yaml = tools::load(config_path);
@@ -70,12 +153,33 @@ TraditionalDetector::TraditionalDetector(const std::string & config_path)
     tools::deg2rad(tools::read<double>(detector, "max_rectangular_error", 25.0));
   big_armor_ratio_ = tools::read<double>(detector, "big_armor_ratio", 3.0);
 
+  // 灯条级地面反光抑制（默认关闭，sentry_hik / sentry_test / venue 配置显式开启）。
+  reflection_params_.enabled = tools::read<bool>(detector, "suppress_reflections", false);
+  reflection_params_.max_dx_ratio =
+    tools::read<double>(detector, "reflection_max_dx_ratio", 0.35);
+  reflection_params_.gap_min_ratio =
+    tools::read<double>(detector, "reflection_gap_min_ratio", 1.2);
+  reflection_params_.gap_max_ratio =
+    tools::read<double>(detector, "reflection_gap_max_ratio", 6.5);
+  reflection_params_.length_ratio_min =
+    tools::read<double>(detector, "reflection_length_ratio_min", 0.45);
+  reflection_params_.length_ratio_max =
+    tools::read<double>(detector, "reflection_length_ratio_max", 1.15);
+  reflection_params_.angle_tol_deg =
+    tools::read<double>(detector, "reflection_angle_tol_deg", 20.0);
+
   tools::logger()->info(
     "[TraditionalDetector] channel={}, threshold={:.0f}, lightbar ratio=[{:.1f},{:.1f}], "
-    "length>{:.1f}, armor ratio=[{:.1f},{:.1f}], big_ratio>{:.1f}, min_area={:.1f}px2",
+    "length>{:.1f}, armor ratio=[{:.1f},{:.1f}], big_ratio>{:.1f}, min_area={:.1f}px2, "
+    "reflection_suppression={} (dx<={:.2f}L, dy={:.1f}..{:.1f}L, len_ratio={:.2f}..{:.2f}, "
+    "angle<={:.0f}deg)",
     threshold_channel_,
     threshold_, min_lightbar_ratio_, max_lightbar_ratio_, min_lightbar_length_, min_armor_ratio_,
-    max_armor_ratio_, big_armor_ratio_, min_lightbar_area_);
+    max_armor_ratio_, big_armor_ratio_, min_lightbar_area_,
+    reflection_params_.enabled ? "on" : "off", reflection_params_.max_dx_ratio,
+    reflection_params_.gap_min_ratio, reflection_params_.gap_max_ratio,
+    reflection_params_.length_ratio_min, reflection_params_.length_ratio_max,
+    reflection_params_.angle_tol_deg);
 }
 
 std::string TraditionalDetector::name() const { return "traditional"; }
@@ -139,6 +243,18 @@ std::list<Lightbar> TraditionalDetector::detect_lightbars(
     lightbar.color = classifier_.color(bgr_img, contour);
     lightbars.push_back(lightbar);
     ++lightbar_id;
+  }
+
+  // 步骤 3.5：地面反光抑制（配对前）。
+  // 蓝/红灯条在光滑地面会形成上下镜像；若下方灯条与上方真灯条满足
+  // “水平对齐 + 垂直间距/长度/角度/颜色匹配”，先忽略下方反光灯条。
+  // 这样既减少反光被配成装甲板，也避免反光参与跨板误配；配对与 z 门仍保留兜底。
+  if (reflection_params_.enabled) {
+    const auto removed = suppress_reflection_lightbars(lightbars, reflection_params_);
+    if (removed > 0) {
+      tools::logger()->debug(
+        "[TraditionalDetector] suppressed {} floor-reflection lightbar(s)", removed);
+    }
   }
 
   // 步骤 4：按 x 排序。装甲板的左右灯条在图像中必然一左一右；

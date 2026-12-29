@@ -66,8 +66,18 @@ void draw(
   const auto_aim::Armor * locked_armor, const std::list<auto_aim::Target> & targets,
   const io::Command & command, const Info & info);
 
+// M2 整车框（只读可视化）：用 TrackInfo 的 11D 整车状态（vehicle_center / vehicle_radius /
+// armor_centers）和 Projection，把“环 + 车体余量”的 3D 采样点投影成像素外接框。
+// 该框仅用于画面显示，不参与检测、跟踪、瞄准或开火；M1 灯条聚类不在此路径。
+// 返回 false 表示该轨迹不是整车轨迹 / 没有有效投影（如目标在相机后方或画面外）。
+bool vehicle_box_px(
+  const auto_aim::TrackInfo & track, const auto_aim::Projection & projection,
+  cv::Rect & box_out);
+
 // 多目标版本：额外传入 Tracker::tracks()，用于显示其余目标与选中目标编号/兵种。
 // overlay 非空时绘制 EKF 提前量/弹道/开火/链路叠加层与右侧面板；为空保持旧行为。
+// 11D 整车轨迹在 overlay.projection 可用时额外画一层细的淡紫色整车框（M2），
+// 选中目标用较亮颜色，其余轨迹用暗色；这是纯可视化叠加，不改变任何控制量。
 void draw(
   cv::Mat & img, const std::list<auto_aim::Armor> & armors,
   const auto_aim::Armor * locked_armor, const std::list<auto_aim::Target> & targets,

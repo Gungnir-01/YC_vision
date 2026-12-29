@@ -253,7 +253,7 @@ scripts/gimbal_track_test.sh  哨兵浏览器预览/轴检查/实车跟踪与开
 | `enemy_color` | `blue` / `red`，Tracker 只跟踪敌方颜色 |
 | `camera` | `name: mock|usb|hikrobot|mindvision`、`rotate_180`（相机倒置安装；见「相机倒置安装」）、`usb.*`、`hikrobot.*`、`mock.*`；低照度实测见 `sentry_hik_yolo.yaml` 的 40 fps / 16 ms / 12 dB |
 | `transform` | 相机内参、畸变（`rotate_180=true` 时对应旋转后的正立画面）、`R_camera2gimbal`、`t_camera2gimbal`、`R_gimbal2imubody` |
-| `detector` | `backend: traditional|yolo`；traditional 使用二值化阈值、灯条/装甲板几何阈值、大小板比例阈值（`big_armor_ratio`）；yolo 使用 `detector.yolo.*`（模型、输入尺寸、类别、阈值、NMS、线程） |
+| `detector` | `backend: traditional|yolo`；traditional 使用二值化阈值、灯条/装甲板几何阈值、大小板比例阈值（`big_armor_ratio`）、灯条级反光抑制（`suppress_reflections` 与 `reflection_*`）；yolo 使用 `detector.yolo.*`（模型、输入尺寸、类别、阈值、NMS、线程） |
 | `solver` | 灯条长度、大小板宽度、`refine_pnp`、`max_reprojection_error_px`、`pose_variants`（small/big × IPPE 双解候选，供整车关联） |
 | `tracker` | 敌方颜色、`min_detect_count`、`max_temp_lost_count`、关联半径、`association_max_margin`、EKF 噪声、`battle_mode`（1v1/3v3）、`model: cv6|vehicle`；3v3 可用 `target_priority.{infantry,sentry,heavy}` 配置 `ArmorName` 到兵种优先级的映射；`vehicle.*` 为 11 维整车模型参数（`armor_num`、环半径先验/范围、关联门限、`type_prior`、`max_nis`、`lost_timeout_s`、`new_track_exclusion_dist`、`max_observation_ratio`、`recovery_max_reprojection_error_px` 等） |
 | `aimer` | yaw/pitch 偏移、`aim_delay`、`auto_fire`（步兵/`sentry.yaml` 为 true；`sentry_hik*.yaml`/`sentry_test.yaml` 当前 false）、容差、`temp_lost_lead`（默认 false）、`max_lead_m`、`air_resistance_k`、`air_temperature_c`、`air_pressure_kpa`、参考温压 |
@@ -267,7 +267,10 @@ scripts/gimbal_track_test.sh  哨兵浏览器预览/轴检查/实车跟踪与开
 >
 > **3v3 多目标**：`tracker.battle_mode: 3v3`（哨兵配置）启用多轨迹跟踪与优先级选目标：步兵 > 哨兵 > 重装；优先级用 `tracker.target_priority.{infantry,sentry,heavy}` 配置 `ArmorName` 映射（当前代码默认 `infantry=[two,three,four,five]`、`sentry=[sentry]`、`heavy=[one]`，待赛项确认后按实际号数/图标调整）。同优先级保持当前锁定（滞回），仅当前目标丢失或更高优先级目标确认后切换；`1v1`（步兵）仍走原单目标逻辑。调试窗口在 3v3 下用蓝框显示其余被跟踪目标（`TRACK #id`），绿框仍为选中目标，HUD 显示 `tracks` 与选中目标编号/兵种；日志新增 `tracks`/`selected`。
 >
-> **11 维整车模型（哨兵 3v3，2026-12-27）**：`tracker.model: vehicle` 时，3v3 路径把 4 块装甲板作为同一个旋转环整体跟踪：状态 `[x,vx,y,vy,z,vz,a,w,r,l,h]`，支持换板关联、法向/位置/NIS 门限、类型先验与离群抑制；`solver.pose_variants: true` 提供 small/big 候选；`aimer.temp_lost_lead: false` + `max_lead_m` 防止 temp_lost 陈旧速度外推造成 yaw 尖峰。`sentry_test.yaml` / `sentry_hik*.yaml` 已启用；`configs/sentry.yaml`（Mock）与 `configs/infantry.yaml` 保持 `cv6`。配套 `AimDebug`/`Projection`/`aim_overlay` 在 `sentry_main --display`、离线回放和浏览器预览中只读展示 EKF 提前量、目标未来轨迹、弹道弧、协方差与开火/链路状态（不影响控制；步兵仍用旧版 HUD/雷达）。原理、参数、可视化、已知局限（当前 `type_prior: small`、检测器阈值/跨板误配）与实车步骤见 [整车 11 维模型与旋转目标跟踪](<docs/整车11维模型与旋转目标跟踪.md>)。
+>
+> **灯条级地面反光抑制（2026-12-29）**：`detector.suppress_reflections: true` 时，traditional 后端在**灯条配对之前**检查“下方灯条是否有上方镜像真灯条”：颜色相同、x 近似对齐（`reflection_max_dx_ratio`，默认 0.35×上方灯条长，且至少 4 px）、垂直间距 `reflection_gap_min_ratio..reflection_gap_max_ratio`（默认 1.2–6.5×上方灯条长）、下方/上方长度比 `reflection_length_ratio_min..max`（默认 0.45–1.15）、方向角差 ≤`reflection_angle_tol_deg`（默认 20°）时，**选择性地忽略下面的灯条**。这样反光灯条不会与真灯条/反光灯条配成误装甲板；配对后的 `max_observation_ratio` 和 `min_plate_z_m` 仍保留兜底。`sentry_hik*.yaml`、本地 `sentry_test.yaml` 与 `venue_camera_setup.py` 生成配置默认开启；若真板被误删（例如多层结构上下对齐），可关掉或收窄 `reflection_gap_*`/`reflection_length_ratio_*`；YOLO 后端不经过此灯条阶段，反光仍靠 `min_plate_z_m`/训练。
+>
+> **11 维整车模型（哨兵 3v3，2026-12-27）**：`tracker.model: vehicle` 时，3v3 路径把 4 块装甲板作为同一个旋转环整体跟踪：状态 `[x,vx,y,vy,z,vz,a,w,r,l,h]`，支持换板关联、法向/位置/NIS 门限、类型先验与离群抑制；`solver.pose_variants: true` 提供 small/big 候选；`aimer.temp_lost_lead: false` + `max_lead_m` 防止 temp_lost 陈旧速度外推造成 yaw 尖峰。`sentry_test.yaml` / `sentry_hik*.yaml` 已启用；`configs/sentry.yaml`（Mock）与 `configs/infantry.yaml` 保持 `cv6`。配套 `AimDebug`/`Projection`/`aim_overlay` 在 `sentry_main --display`、离线回放和浏览器预览中只读展示 EKF 提前量、目标未来轨迹、弹道弧、协方差与开火/链路状态（不影响控制；步兵仍用旧版 HUD/雷达）。**M2 整车细框（2026-12-29）**：`aim_view` 用 `TrackInfo` 的 11D 状态（`vehicle_center`、`vehicle_radius`、`armor_centers`）+ `Projection` 把旋转环/车体余量（半径外扩 0.06 m、高度 ±0.17 m）投影成**淡紫色细框**，左上角标 `VEH #id`；选中目标较亮、其余目标暗紫、`temp_lost` 橙色，`tentative` 不画。它只用于 `--display`、离线 `--save-frame` 与浏览器实时预览的可视化（不参与检测/跟踪/瞄准/开火；M1 灯条聚类暂未接入生产显示）。原理、参数、可视化、已知局限（当前 `type_prior: small`、检测器阈值/跨板误配）与实车步骤见 [整车 11 维模型与旋转目标跟踪](<docs/整车11维模型与旋转目标跟踪.md>)。
 
 ### YOLO-OBB 检测后端
 
@@ -443,6 +446,7 @@ camera:
 - **相机实时画面**（无相机时显示 Mock 合成图）；
 - **细黄框**：所有已解算的候选装甲板；**粗绿框 + `LOCKED`**：当前锁定目标；**粗橙框 + `TEMP LOST`**：短暂丢失时保留的最后位置；3v3 下其余跟踪轨迹用蓝框 + `TRACK #id`；
 - **顶部 HUD**：第一行 `SENTRY/INFANTRY | mode | FPS | latency | armors`（多目标追加 `tracks: N`）；第二行 `TARGET: tracking/temp_lost/lost | dist | yaw | pitch | fire: ON/OFF`，AUTO_AIM 下末尾追加 `[AUTO_FIRE]`（最近一次 TX 的 `fire_mode`），只读预览追加 `send: OFF`；vehicle 模式第三行 `VEH #id: c=(x,y,z) a=... w=... r=... plate k/N nis=...`；
+- **淡紫细框 + `VEH #id`（M2，11D 整车框）**：有活动 vehicle track 时，用 `TrackInfo` 的整车状态 + `Projection` 投影旋转环与车体余量（半径外扩 0.06 m、高度 ±0.17 m），框住整车；选中目标亮紫、其余暗紫、`temp_lost` 橙色；tentative 不画。**只用于可视化**，M1 灯条聚类暂未接入；反光误检由 `detector.suppress_reflections` 在灯条级处理；
 - **右下角俯视雷达**（vehicle 模式，保留）：世界 x 朝上、y 朝左，显示旋转中心/4 块板预测位置/选中板（绿）/车心/原点；
 - **左下角**：`q / ESC: quit`。
 
@@ -467,7 +471,7 @@ camera:
 - **TOP x-y mini-plot**（y=350）：世界 x 朝上、y 朝左；自适应量程（上限 12 m）；画整车环/4 板（选中板红）、目标未来路径、EKF 青十字、提前金箭头、AIM 红点、XY 2σ 白椭圆。
 - **SIDE d-z mini-plot**（x=1200, y=350）：水平距离–高度；画绿弹道弧、目标未来路径、EKF 青十字、AIM 红点，便于看提前量与下坠。
 - **DECISION / TX / LOWER 开火与链路面板**（y=530）：`DECISION: ON [FIRING/HOLD] held=...ms` 或 `OFF [reason]`；`GATES req=... elig=... auto=... err=(yaw,pitch)`（`req`=Aimer 原始请求，`elig`=硬门+Aimer 容差，`auto`=auto_fire 配置）；`TX: send=ON age=... mode=... target=...` 或 `TX: send=OFF (read-only preview / no frames)`；`TX: hz=... keep_friction=... hb=...`；`LOWER: no feedback (n/a); expected friction=... feed=...`（**仅按最近 TX 的 fire_mode 推断的预期动作，不是实测**）；`LEAD raw -> clamped ... fire_req=...`。
-- **图例**（y=668）：`CYAN EKF/VEL PINK FUTURE GOLD LEAD RED AIM GREEN BALLISTIC` / `WHITE 2sigma ORANGE TEMP_LOST/CLAMP GRAY aim 2sigma`。
+- **图例**（y=668，高 62）：`CYAN EKF/VEL PINK FUTURE GOLD LEAD RED AIM GREEN BALLISTIC` / `WHITE 2sigma ORANGE TEMP_LOST/CLAMP GRAY aim 2sigma` / `LAVENDER THIN = VEHICLE BOX (M2 11D projection)`。
 - **降级与位置**：右列仅在宽≥1100 且高≥800 时出现；TOP/SIDE mini-plot 与图例仅在 ≥1300×960 时出现；更小只保留图面叠加 + HUD + 雷达。右列位于右下雷达上方；标记标签会自动避让 HUD/右列/左下角提示。
 - 图面叠加与右列只读，不改变 Aimer/FireController 输出；`AimDebug` 仅在需要时计算，但 `sentry_main`/预览每帧传入，故渲染与快照仍有开销（未单独量化）。
 
@@ -516,6 +520,7 @@ cd /home/saobing/YC_vision
 ./scripts/gimbal_track_test.sh preview --config configs/sentry_hik.yaml
 # 浏览器打开：http://<NUC-IP>:8765/  （局域网打不开：VS Code Ports 转发 8765 后开 http://127.0.0.1:8765/）
 # 无串口时脚本自动生成 mock 云台副本：不打开串口、不发 0x0001、不开火；HUD 可能显示 AUTO_AIM(mock)，但 send=OFF。
+# 画面里的淡紫细框 + VEH #id 是 M2 整车框（11D 轨迹投影，仅可视化）；反光灯条由 suppress_reflections 在灯条级过滤。
 
 # 默认配置预览（configs/sentry_test.yaml；不存在时脚本从 sentry_hik 生成本地副本）
 ./scripts/gimbal_track_test.sh preview

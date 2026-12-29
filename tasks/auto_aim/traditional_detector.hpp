@@ -5,6 +5,7 @@
 #ifndef AUTO_AIM__TRADITIONAL_DETECTOR_HPP
 #define AUTO_AIM__TRADITIONAL_DETECTOR_HPP
 
+#include <cstddef>
 #include <list>
 #include <string>
 
@@ -13,6 +14,27 @@
 
 namespace auto_aim
 {
+// 灯条级地面反光抑制参数（detector.suppress_reflections / reflection_*）。
+// 物理依据：光滑地面像一面水平镜，真灯条下方的反光与其 x 近似对齐（水平对称）、
+// 长度相近/略短、角度相近、垂直间距约为灯条长度的数倍。配对前先去掉“下方的反光
+// 灯条”，可避免反光灯条与真灯条/反光灯条组成误装甲板；真板灯条保留。
+struct ReflectionSuppressionParams
+{
+  bool enabled = false;
+  double max_dx_ratio = 0.35;        // |dx| / 上方灯条长度
+  double gap_min_ratio = 1.2;        // dy / 上方灯条长度
+  double gap_max_ratio = 6.5;        // dy / 上方灯条长度
+  double length_ratio_min = 0.45;    // 下方灯条长度 / 上方灯条长度
+  double length_ratio_max = 1.15;    // 反光通常略短，但不排除高光拉长
+  double angle_tol_deg = 20.0;       // 两根灯条方向角允许差
+};
+
+// 若下方灯条与上方灯条在 x 上近似对齐、颜色相同、角度/长度/垂直间距符合
+// 地面镜像反光特征，则把下方灯条标记为反光并在 lightbars 中移除。
+// 返回移除的灯条数量。不会修改保留下来的灯条。
+std::size_t suppress_reflection_lightbars(
+  std::list<Lightbar> & lightbars, const ReflectionSuppressionParams & params);
+
 class TraditionalDetector : public DetectorBackend
 {
 public:
@@ -49,6 +71,8 @@ private:
   double max_rectangular_error_ = 0.0;
 
   double big_armor_ratio_ = 3.0;
+
+  ReflectionSuppressionParams reflection_params_;
 };
 }  // namespace auto_aim
 

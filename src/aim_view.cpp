@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <vector>
 
 #include "tools/format.hpp"
@@ -21,6 +22,8 @@ const cv::Scalar kLockedColor(0, 255, 0);      // 锁定：绿色
 const cv::Scalar kTempLostColor(0, 165, 255);  // 短暂丢失：橙色
 const cv::Scalar kLostColor(120, 140, 255);    // 丢失：淡红
 const cv::Scalar kOtherTrackColor(255, 170, 0); // 3v3 其余跟踪目标：蓝色
+const cv::Scalar kVehicleBoxColor(255, 200, 255); // 11D 整车细框：淡紫（选中/活动）
+const cv::Scalar kVehicleBoxDim(150, 120, 150);   // 11D 整车细框：暗紫（其余目标）
 const cv::Scalar kHudText(240, 240, 240);
 const cv::Scalar kPanelColor(15, 15, 15);
 
@@ -84,6 +87,91 @@ cv::Rect armor_box(const auto_aim::Armor & armor, int margin)
     static_cast<int>(std::floor(min_x)) - margin, static_cast<int>(std::floor(min_y)) - margin,
     static_cast<int>(std::ceil(max_x - min_x)) + 2 * margin,
     static_cast<int>(std::ceil(max_y - min_y)) + 2 * margin);
+}
+
+// M2 整车细框：投影 11D 整车状态的环/车体采样点 → 像素外接框；只读可视化。
+// 车体余量：环半径外扩 0.12 m、高度 ±0.20 m，保证框住整车而不只框住灯条。
+bool project_vehicle_box(
+  const auto_aim::TrackInfo & track, const auto_aim::Projection & projection, cv::Rect & box_out)
+{
+  if (!track.vehicle || track.armor_centers.empty()) return false;
+  const double radius = std::max(0.08, track.vehicle_radius > 0.05 ? track.vehicle_radius : 0.18);
+  constexpr double kMarginXY = 0.06;  // 车体半宽相对旋转环半径的余量（m）
+  constexpr double kHalfHeight = 0.17; // 车体半高（m）；覆盖底盘到装甲板上沿
+  constexpr int kRingSamples = 16;
+  constexpr int kPixelMargin = 4;
+
+  const cv::Vec3d center = track.vehicle_center;
+  const double ring_r = radius + kMarginXY;
+  double min_x = std::numeric_limits<double>::infinity();
+  double max_x = -std::numeric_limits<double>::infinity();
+  double min_y = std::numeric_limits<double>::infinity();
+  double max_y = -std::numeric_limits<double>::infinity();
+  int valid = 0;
+
+  const auto add_point = [&](const cv::Vec3d & w) {
+    const auto p = projection.project_world(w);
+    if (!p.in_front || !std::isfinite(p.px.x) || !std::isfinite(p.px.y)) return;
+    min_x = std::min(min_x, static_cast<double>(p.px.x));
+    max_x = std::max(max_x, static_cast<double>(p.px.x));
+    min_y = std::min(min_y, static_cast<double>(p.px.y));
+    max_y = std::max(max_y, static_cast<double>(p.px.y));
+    ++valid;
+  };
+
+  // 环的上下两圈：上沿/下沿都投影，避免只投影板中心导致框偏矮。
+  for (double z : {center[2] - kHalfHeight, center[2] + kHalfHeight}) {
+    for (int k = 0; k < kRingSamples; ++k) {
+      const double theta = 2.0 * CV_PI * static_cast<double>(k) / kRingSamples;
+      add_point(
+        cv::Vec3d(center[0] + ring_r * std::cos(theta),
+                  center[1] + ring_r * std::sin(theta), z));
+    }
+  }
+  // 预测板中心也纳入，防止 vehicle_radius 在异常/初始化阶段偏小。
+  for (const auto & p : track.armor_centers) add_point(p);
+  if (valid < 4) return false;
+
+  const cv::Size size = projection.image_size();
+  if (size.width <= 0 || size.height <= 0) return false;
+  const int x1 = std::clamp(
+    static_cast<int>(std::floor(min_x)) - kPixelMargin, 0, std::max(0, size.width - 1));
+  const int y1 = std::clamp(
+    static_cast<int>(std::floor(min_y)) - kPixelMargin, 0, std::max(0, size.height - 1));
+  const int x2 = std::clamp(
+    static_cast<int>(std::ceil(max_x)) + kPixelMargin, 0, std::max(0, size.width - 1));
+  const int y2 = std::clamp(
+    static_cast<int>(std::ceil(max_y)) + kPixelMargin, 0, std::max(0, size.height - 1));
+  if (x2 - x1 < 6 || y2 - y1 < 6) return false;
+  box_out = cv::Rect(x1, y1, x2 - x1, y2 - y1);
+  return true;
+}
+
+void draw_vehicle_boxes(
+  cv::Mat & img, const std::vector<const auto_aim::TrackInfo *> & tracks,
+  const auto_aim::TrackInfo * selected_track, const auto_aim::Projection & projection)
+{
+  for (const auto * track : tracks) {
+    if (track == nullptr || !track->vehicle) continue;
+    cv::Rect box;
+    if (!project_vehicle_box(*track, projection, box)) continue;
+    const bool is_selected = track == selected_track;
+    const bool temp_lost = track->state == "temp_lost";
+    const cv::Scalar color =
+      is_selected ? (temp_lost ? kTempLostColor : kVehicleBoxColor) : kVehicleBoxDim;
+    // 细框：1 px；不填充、不遮挡检测/锁定框。
+    cv::rectangle(img, box, color, 1, cv::LINE_AA);
+
+    const std::string label = temp_lost
+                                ? tools::format("VEH #{} LOST", track->id)
+                                : tools::format("VEH #{}", track->id);
+    cv::Point anchor(box.x, box.y - 24);
+    if (anchor.y < 100) anchor.y = box.y + 5;
+    if (img.cols >= 1100 && anchor.x + 96 > img.cols - 480) {
+      anchor.x = std::max(0, img.cols - 480 - 100);
+    }
+    draw_tag(img, label, anchor, color, kPanelColor, 0.48, 1);
+  }
 }
 
 void draw_vehicle_radar(
@@ -225,6 +313,13 @@ void draw_hud(
 }
 }  // namespace
 
+bool vehicle_box_px(
+  const auto_aim::TrackInfo & track, const auto_aim::Projection & projection,
+  cv::Rect & box_out)
+{
+  return project_vehicle_box(track, projection, box_out);
+}
+
 void draw(
   cv::Mat & img, const std::list<auto_aim::Armor> & armors,
   const auto_aim::Armor * locked_armor, const std::list<auto_aim::Target> & targets,
@@ -323,6 +418,12 @@ void draw(
       }
     }
     draw_tag(img, label, anchor, color, kPanelColor, 0.72, 2);
+  }
+
+  // 3.5) M2 整车细框：用 11D 轨迹状态 + Projection 投影整车环/车体（淡紫细线）。
+  // 仅可视化；M1 灯条聚类不在此路径。tentative 不画，temp_lost 保留最后状态。
+  if (overlay != nullptr && overlay->projection != nullptr) {
+    draw_vehicle_boxes(img, active_tracks, selected_track, *overlay->projection);
   }
 
   // 4) 俯视雷达：显示整车中心/轨迹环/预测装甲板/选中板（不依赖相机投影）。

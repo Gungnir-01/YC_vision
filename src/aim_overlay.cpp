@@ -28,6 +28,7 @@ const cv::Scalar kGreen(0, 230, 140);
 const cv::Scalar kWhite(235, 235, 235);
 const cv::Scalar kOrange(0, 165, 255);
 const cv::Scalar kYellow(0, 220, 255);
+const cv::Scalar kLavender(255, 190, 255);
 
 std::string fmt_vec(const cv::Vec3d & v)
 {
@@ -130,7 +131,7 @@ Layout layout_for(cv::Size size)
     l.fire_y = 530;
     l.fire_h = 130;
     l.legend_y = 668;
-    l.legend_h = 46;
+    l.legend_h = 62;
   } else {
     l.metrics_h = 190;
     l.mini_y = 0;
@@ -602,6 +603,9 @@ void draw_legend(cv::Mat & img, const cv::Rect & rect)
   put_text(
     img, "WHITE 2sigma  ORANGE TEMP_LOST/CLAMP  GRAY aim 2sigma",
     cv::Point(rect.x + 8, rect.y + 37), kMuted, 0.40, 1);
+  put_text(
+    img, "LAVENDER THIN = VEHICLE BOX (M2 11D projection)",
+    cv::Point(rect.x + 8, rect.y + 55), kLavender, 0.38, 1);
 }
 }  // namespace
 

@@ -262,6 +262,88 @@ void test_small_image_degrades()
   aim_view::draw(img, armors, nullptr, targets, io::Command{}, info, tracks, &overlay);
   CHECK(cv::countNonZero(img.reshape(1) > 20) > 100);
 }
+void test_vehicle_box()
+{
+  auto_aim::Transform transform("configs/sentry_hik.yaml");
+  transform.set_gimbal_angles(0.0, 0.0);
+  auto_aim::Solver solver("configs/sentry_hik.yaml", transform);
+  auto_aim::Projection projection(
+    solver.camera_matrix(), solver.distort_coeffs(), transform, cv::Size(1440, 1080));
+
+  auto_aim::TrackInfo track;
+  track.id = 3;
+  track.state = "tracking";
+  track.selected = true;
+  track.vehicle = true;
+  track.vehicle_center = cv::Vec3d(1.85, 0.21, 0.14);
+  track.vehicle_radius = 0.22;
+  track.armor_count = 4;
+  for (int k = 0; k < 4; ++k) {
+    const double theta = 2.0 * CV_PI * static_cast<double>(k) / 4.0;
+    track.armor_centers.push_back(
+      cv::Vec3d(1.85 + 0.22 * std::cos(theta), 0.21 + 0.22 * std::sin(theta), 0.14));
+  }
+
+  cv::Rect box;
+  CHECK(aim_view::vehicle_box_px(track, projection, box));
+  CHECK(box.width > 80);
+  CHECK(box.height > 80);
+  CHECK(box.x >= 0 && box.y >= 0);
+  CHECK(box.x + box.width <= 1440 && box.y + box.height <= 1080);
+
+  // 整车框必须包含投影后的车体中心和预测装甲板中心。
+  const auto center_px = projection.project_world(track.vehicle_center);
+  CHECK(center_px.in_front);
+  const auto in_box = [&](const cv::Point2f & p) {
+    return p.x >= static_cast<float>(box.x - 1) && p.x <= static_cast<float>(box.x + box.width + 1) &&
+           p.y >= static_cast<float>(box.y - 1) && p.y <= static_cast<float>(box.y + box.height + 1);
+  };
+  CHECK(in_box(center_px.px));
+  for (const auto & armor_center : track.armor_centers) {
+    const auto p = projection.project_world(armor_center);
+    CHECK(p.in_front);
+    CHECK(in_box(p.px));
+  }
+
+  // 非整车轨迹 / 相机后方的车体：不应生成框。
+  {
+    auto_aim::TrackInfo not_vehicle = track;
+    not_vehicle.vehicle = false;
+    cv::Rect unused;
+    CHECK(!aim_view::vehicle_box_px(not_vehicle, projection, unused));
+
+    auto_aim::TrackInfo behind = track;
+    behind.vehicle_center = cv::Vec3d(-2.0, 0.0, 0.1);
+    behind.armor_centers = {cv::Vec3d(-2.0, 0.0, 0.1), cv::Vec3d(-2.1, 0.0, 0.1),
+                            cv::Vec3d(-1.9, 0.0, 0.1), cv::Vec3d(-2.0, 0.1, 0.1)};
+    CHECK(!aim_view::vehicle_box_px(behind, projection, unused));
+  }
+
+  // 实际绘制：细框 + 标签应在车体区域留下像素变化，且不能被 HUD/面板完全遮住。
+  auto debug = make_debug(true);
+  aim_view::DebugOverlay overlay;
+  overlay.aim = &debug;
+  overlay.projection = &projection;
+  aim_view::Info info;
+  info.robot = "SENTRY";
+  info.gimbal_mode = "AUTO_AIM";
+  info.tracker_state = "tracking";
+  info.armors = 1;
+  info.fps = 120.0;
+  info.latency_ms = 5.0;
+  info.distance_m = 2.0;
+  info.send_enabled = true;
+  const std::list<auto_aim::Armor> armors;
+  const std::list<auto_aim::Target> targets;
+  const std::vector<auto_aim::TrackInfo> tracks{track};
+  cv::Mat img(1080, 1440, CV_8UC3, cv::Scalar(24, 24, 24));
+  const cv::Mat original = img.clone();
+  aim_view::draw(img, armors, nullptr, targets, io::Command{}, info, tracks, &overlay);
+  CHECK(changed_in_rect(original, img, box) > 20);
+  cv::imwrite("/tmp/aim_view_overlay_vehicle_box.jpg", img);
+  std::printf("[visual] vehicle_box -> /tmp/aim_view_overlay_vehicle_box.jpg (box=%d,%d %dx%d)\n",
+              box.x, box.y, box.width, box.height);
+}
 }  // namespace
 
 int main()
@@ -269,6 +351,7 @@ int main()
   test_old_api_compiles_and_no_target();
   test_states();
   test_small_image_degrades();
+  test_vehicle_box();
   std::printf("=== aim_view_overlay_test: %d checks, %d failures ===\n", checks, failures);
   return failures == 0 ? 0 : 1;
 }

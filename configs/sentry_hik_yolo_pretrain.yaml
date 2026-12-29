@@ -83,6 +83,8 @@ transform:
   R_gimbal2imubody: [1, 0, 0, 0, 1, 0, 0, 0, 1]
 
 detector:
+  # 灯条级地面反光抑制（仅 backend=traditional 时生效；切回传统也保留）
+  suppress_reflections: true
   backend: yolo              # traditional | yolo（新配置默认 yolo）
   threshold: 150             # 仅 backend=traditional 使用；切换前需按新曝光重调
   yolo:

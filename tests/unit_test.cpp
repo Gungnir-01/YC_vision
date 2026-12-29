@@ -20,6 +20,7 @@
 #include "tasks/auto_aim/armor.hpp"
 #include "tasks/auto_aim/target.hpp"
 #include "tasks/auto_aim/tracker.hpp"
+#include "tasks/auto_aim/traditional_detector.hpp"
 #include "tasks/auto_aim/transform.hpp"
 #include "tools/atmosphere.hpp"
 #include "tools/camera_orientation.hpp"
@@ -185,7 +186,7 @@ void test_configs()
     }
   }
 
-  // YOLO 配置：即使还没放模型文件，也要求配置结构、类别和低照度起点一致。
+  // YOLO 配置：即使还没放模型文件，也要求配置结构、类别和当前强光起点一致。
   const auto yolo = tools::load(base + "/configs/sentry_hik_yolo.yaml");
   CHECK(yolo["detector"]["backend"].as<std::string>() == "yolo");
   CHECK(yolo["detector"]["yolo"]["input_size"].as<std::vector<int>>() ==
@@ -198,8 +199,8 @@ void test_configs()
   CHECK(yolo["runtime"]["opencv_threads"].as<int>() == 2);
   CHECK(yolo["detector"]["yolo"]["threads"].as<int>() == 4);
   CHECK(yolo["camera"]["hikrobot"]["fps"].as<double>() == 40.0);
-  CHECK(yolo["camera"]["hikrobot"]["exposure_us"].as<double>() == 16000.0);
-  CHECK(yolo["camera"]["hikrobot"]["gain_db"].as<double>() == 12.0);
+  CHECK(yolo["camera"]["hikrobot"]["exposure_us"].as<double>() == 5000.0);
+  CHECK(yolo["camera"]["hikrobot"]["gain_db"].as<double>() == 10.0);
   CHECK(!yolo["aimer"]["auto_fire"].as<bool>());
 
   // 相机倒置安装：哨兵 Hik 配置必须开启 rotate_180，且内参/畸变对应旋转后的正立画面。
@@ -2354,6 +2355,126 @@ void test_tracker_vehicle_multiplate_and_occlusion()
   CHECK(tracker.track_count() == 0);
   CHECK(tracker.state() == "lost");
 }
+using auto_aim::blue;
+using auto_aim::Color;
+using auto_aim::Lightbar;
+using auto_aim::red;
+using auto_aim::ReflectionSuppressionParams;
+using auto_aim::suppress_reflection_lightbars;
+
+Lightbar make_test_lightbar(
+  float x, float y, double length, Color color = auto_aim::blue, double angle = CV_PI / 2.0)
+{
+  Lightbar bar;
+  bar.center = cv::Point2f(x, y);
+  bar.length = length;
+  bar.width = 10.0;
+  bar.ratio = length / bar.width;
+  bar.angle = angle;
+  bar.color = color;
+  bar.top = cv::Point2f(
+    x - static_cast<float>(std::cos(angle) * length * 0.5),
+    y - static_cast<float>(std::sin(angle) * length * 0.5));
+  bar.bottom = cv::Point2f(
+    x + static_cast<float>(std::cos(angle) * length * 0.5),
+    y + static_cast<float>(std::sin(angle) * length * 0.5));
+  bar.top2bottom = bar.bottom - bar.top;
+  return bar;
+}
+
+std::size_t count_bars_below(const std::list<Lightbar> & bars, float y)
+{
+  return static_cast<std::size_t>(
+    std::count_if(bars.begin(), bars.end(), [&](const Lightbar & b) { return b.center.y > y; }));
+}
+
+void test_reflection_suppression()
+{
+  ReflectionSuppressionParams params;
+  params.enabled = true;
+
+  // 1) 典型单目标：4 根真灯条 + 4 根下方反光；应只删下方 4 根。
+  {
+    std::list<Lightbar> bars;
+    for (float x : {500.0f, 560.0f, 700.0f, 760.0f}) {
+      bars.push_back(make_test_lightbar(x, 350.0f, 55.0));
+    }
+    for (float x : {500.0f, 560.0f, 700.0f, 760.0f}) {
+      bars.push_back(make_test_lightbar(x + 3.0f, 550.0f, 45.0));
+    }
+    const std::size_t removed = suppress_reflection_lightbars(bars, params);
+    CHECK(removed == 4);
+    CHECK(bars.size() == 4);
+    CHECK(count_bars_below(bars, 450.0f) == 0);
+  }
+
+  // 2) 关闭开关：不删除任何灯条。
+  {
+    params.enabled = false;
+    std::list<Lightbar> bars;
+    bars.push_back(make_test_lightbar(100.0f, 300.0f, 60.0));
+    bars.push_back(make_test_lightbar(103.0f, 500.0f, 48.0));
+    CHECK(suppress_reflection_lightbars(bars, params) == 0);
+    CHECK(bars.size() == 2);
+    params.enabled = true;
+  }
+
+  // 3) 不水平对齐（普通上下位置关系，不是镜像）：不删。
+  {
+    std::list<Lightbar> bars;
+    bars.push_back(make_test_lightbar(100.0f, 300.0f, 60.0));
+    bars.push_back(make_test_lightbar(150.0f, 500.0f, 48.0));
+    CHECK(suppress_reflection_lightbars(bars, params) == 0);
+    CHECK(bars.size() == 2);
+  }
+
+  // 4) 下方灯条更长 / 更短 / 垂直间距过近或过远：不删。
+  {
+    std::list<Lightbar> too_long;
+    too_long.push_back(make_test_lightbar(100.0f, 300.0f, 60.0));
+    too_long.push_back(make_test_lightbar(102.0f, 500.0f, 75.0));  // 1.25x
+    CHECK(suppress_reflection_lightbars(too_long, params) == 0);
+
+    std::list<Lightbar> too_short;
+    too_short.push_back(make_test_lightbar(100.0f, 300.0f, 60.0));
+    too_short.push_back(make_test_lightbar(102.0f, 500.0f, 20.0));  // 0.33x
+    CHECK(suppress_reflection_lightbars(too_short, params) == 0);
+
+    std::list<Lightbar> too_close;
+    too_close.push_back(make_test_lightbar(100.0f, 300.0f, 60.0));
+    too_close.push_back(make_test_lightbar(102.0f, 330.0f, 50.0));  // dy=30=0.5L
+    CHECK(suppress_reflection_lightbars(too_close, params) == 0);
+
+    std::list<Lightbar> too_far;
+    too_far.push_back(make_test_lightbar(100.0f, 300.0f, 60.0));
+    too_far.push_back(make_test_lightbar(102.0f, 800.0f, 50.0));  // dy=500=8.3L
+    CHECK(suppress_reflection_lightbars(too_far, params) == 0);
+  }
+
+  // 5) 不同颜色 / 明显不平行（真实结构或非反光）：不删。
+  {
+    std::list<Lightbar> diff_color;
+    diff_color.push_back(make_test_lightbar(100.0f, 300.0f, 60.0, blue));
+    diff_color.push_back(make_test_lightbar(102.0f, 500.0f, 48.0, red));
+    CHECK(suppress_reflection_lightbars(diff_color, params) == 0);
+
+    std::list<Lightbar> diff_angle;
+    diff_angle.push_back(make_test_lightbar(100.0f, 300.0f, 60.0, blue, CV_PI / 2.0));
+    diff_angle.push_back(make_test_lightbar(102.0f, 500.0f, 48.0, blue, CV_PI / 2.0 + 0.6));
+    CHECK(suppress_reflection_lightbars(diff_angle, params) == 0);
+  }
+
+  // 6) 两根上下对齐的真实灯条（例如多层结构）在参数内也会按“下方反光”处理；
+  //    这是本启发式的已知取舍，需要靠 gap/length 参数在场地复核。
+  {
+    std::list<Lightbar> bars;
+    bars.push_back(make_test_lightbar(200.0f, 400.0f, 60.0));
+    bars.push_back(make_test_lightbar(202.0f, 600.0f, 48.0));
+    CHECK(suppress_reflection_lightbars(bars, params) == 1);
+    CHECK(bars.size() == 1);
+    CHECK(bars.front().center.y < 450.0f);
+  }
+}
 }  // namespace
 
 int main()
@@ -2387,6 +2508,7 @@ int main()
   test_tracker_vehicle_type_candidates();
   test_tracker_vehicle_quality_gates();
   test_tracker_vehicle_multiplate_and_occlusion();
+  test_reflection_suppression();
 
   if (failures == 0) {
     std::printf("=== unit_test PASS ===\n");
