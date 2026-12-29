@@ -500,7 +500,251 @@ camera:
 
 ---
 
-## 6. 测试
+## 6. 测试命令速查（直接复制）
+
+> **使用约定**：以下命令默认在仓库根目录 `/home/saobing/YC_vision` 执行；首次使用先按 6.7 构建。
+> **同一时间只能有一个进程打开相机**：`preview` / `preview_serial` / `sentry_main` / `camera_*` 不能同时占用相机；换命令前先 Ctrl-C 停掉上一个。
+> **标记**：`[只读]` 不驱动云台、不发送控制、不开火；`[需串口]` 需要真实下位机串口且可能驱动云台；`[开火验证]` 仅确认安全后使用；`[无硬件]` 不碰相机/串口。
+> `--display` 的 OpenCV 窗口需要桌面 `DISPLAY`；SSH/无桌面时优先用浏览器预览（6.1）或 `visualize_video` 的 HTML（6.2）。`preview` / `visualize_video` 不需要 `DISPLAY`。
+
+### 6.1 只看相机自瞄窗口（不需要下位机串口）`[只读]`
+
+```bash
+cd /home/saobing/YC_vision
+
+# 推荐：真实相机 + 当前强光实车配置（120fps / 5ms / 10dB；gimbal.mock=true）
+./scripts/gimbal_track_test.sh preview --config configs/sentry_hik.yaml
+# 浏览器打开：http://<NUC-IP>:8765/  （局域网打不开：VS Code Ports 转发 8765 后开 http://127.0.0.1:8765/）
+# 无串口时脚本自动生成 mock 云台副本：不打开串口、不发 0x0001、不开火；HUD 可能显示 AUTO_AIM(mock)，但 send=OFF。
+
+# 默认配置预览（configs/sentry_test.yaml；不存在时脚本从 sentry_hik 生成本地副本）
+./scripts/gimbal_track_test.sh preview
+
+# YOLO 预训练模型预览（需 models/pretrain_rmcv_*.xml 存在；约 30–60fps）
+./scripts/gimbal_track_test.sh preview --config configs/sentry_hik_yolo_pretrain.yaml
+
+# 不用脚本的等价手动命令（另开终端运行 mjpeg，再运行 preview_serial；Ctrl-C 停 preview 后关闭 mjpeg/终端）
+python3 /home/saobing/yc_live_bench/mjpeg_server.py --host 0.0.0.0 --port 8765 \
+  --frame /home/saobing/yc_live_bench/frames/frame.jpg &
+LD_LIBRARY_PATH=/opt/MVS/lib/64 MVCAM_COMMON_RUNENV=/opt/MVS/lib/64 MVCAM_SDK_PATH=/opt/MVS \
+  /home/saobing/yc_live_bench/preview_serial configs/sentry_hik.yaml \
+  --out /home/saobing/yc_live_bench/frames --max-seconds 3600 --preview-fps 20 --jpeg-quality 85
+```
+
+```bash
+# 真实相机 + OpenCV 自瞄窗口（mock 云台；需要桌面 DISPLAY；相机空闲）
+./build/sentry_main configs/sentry_hik.yaml --display
+
+# 纯 Mock（mock 相机 + mock 云台，无任何硬件；看 HUD/叠加层；需要 DISPLAY）
+./build/sentry_main configs/sentry.yaml --display --frames=600
+
+# 只采一张原始相机图并看亮度统计（无自瞄叠加；无 DISPLAY 也可用定时模式）
+./build/camera_snapshot_test configs/sentry_hik.yaml /tmp/snap board --interval 1.0 --max 1
+```
+
+> 不要直接拿 `gimbal.mock: false` 的实车配置运行 `sentry_main`：它会真实向云台发指令，且 Pitch 尚未在 `sentry_main` 侧取反。实车闭环用 6.4 的 `gimbal_track_test.sh track`。
+
+### 6.2 录制 + 离线看自瞄（录完再看；无串口、无 DISPLAY）`[只读]`
+
+```bash
+cd /home/saobing/YC_vision
+
+# 1) 录 2 秒参考片段（120fps -> 240 帧；相机空闲；录完自动退出）
+./build/camera_record_test configs/sentry_hik.yaml data/capture_guide.avi 240 120
+
+# 2) 生成浏览器逐帧自瞄页面 + 标注 MP4（检测/PnP/跟踪/瞄准；不需要 DISPLAY）
+./build/visualize_video configs/sentry_hik.yaml data/capture_guide.avi 240 \
+  --out visualization/capture_guide --video visualization/capture_guide/annotated.mp4
+# 浏览器打开 visualization/capture_guide/index.html
+
+# 3) 或 OpenCV 窗口回放（需要 DISPLAY）
+./build/auto_aim_offline_test configs/sentry_hik.yaml data/capture_guide.avi 240 \
+  --fixed-fps=120 --paced --display
+
+# 无 DISPLAY 时保存末帧叠加图（不弹窗）
+./build/auto_aim_offline_test configs/sentry_hik.yaml data/capture_guide.avi 240 \
+  --fixed-fps=120 --paced --save-frame /tmp/overlay.jpg
+
+# 只看检测/PnP/测距（--verbose 逐板打印；加 --display 看框）
+./build/detector_video_test configs/sentry_hik.yaml data/capture_guide.avi 240 --verbose
+```
+
+```bash
+# 仓库自带 40fps 旋转靶视频（25 秒；11D/EKF/命令回放必须 --fixed-fps=40 --paced）
+./build/auto_aim_offline_test configs/sentry_hik.yaml \
+  data/rotating_armor_2m_2p5rads_40fps_20261227.avi 1200 --fixed-fps=40 --paced --display
+# 无 DISPLAY：把 --display 换成 --save-frame /tmp/overlay_11d.jpg
+./build/auto_aim_offline_test configs/sentry_hik.yaml \
+  data/rotating_armor_2m_2p5rads_40fps_20261227.avi 1200 --fixed-fps=40 --paced \
+  --save-frame /tmp/overlay_11d.jpg
+
+# 旋转靶浏览器可视化
+./build/visualize_video configs/sentry_hik.yaml \
+  data/rotating_armor_2m_2p5rads_40fps_20261227.avi 600 \
+  --out visualization/ring --video visualization/ring/annotated.mp4
+
+# YOLO 后端离线回放（需要 OpenVINO 构建与模型文件）
+./build/detector_video_test configs/sentry_hik_yolo_pretrain.yaml \
+  data/rotating_armor_2m_2p5rads_40fps_20261227.avi 300 --dump-jsonl /tmp/yolo.jsonl
+```
+
+> 离线回放只用配置里的**检测/跟踪参数**，不会打开相机；`sentry_hik.yaml` 是强光配置（grayscale 150），若你本地有 bench 调过的 `configs/sentry_test.yaml`，可把上面命令里的 `configs/sentry_hik.yaml` 换成它对比。`camera_record_test` 录出的视频已做 `rotate_180`，回放**不要**再加 `--rotate-180`。
+
+### 6.3 赛场相机参数快速调整（到场地先跑这个）`[只读]`
+
+```bash
+cd /home/saobing/YC_vision
+
+# 交互式全流程：扫 fps/曝光 -> 录 2 秒 -> 扫阈值/通道/ratio 或 YOLO score -> 生成配置 -> 只读预览 -> 报告
+python3 scripts/venue_camera_setup.py
+
+# 快速模式：给定相机+检测参数，跳过扫描/扫参，仍做只读预览验证
+python3 scripts/venue_camera_setup.py --fast --yes \
+  --fps 100 --exposure-ms 8 --threshold 180 --channel enemy
+
+# 不碰相机，只生成配置/报告
+python3 scripts/venue_camera_setup.py --apply-only --yes \
+  --fps 100 --exposure-ms 8 --threshold 180 --channel enemy
+
+# 用已有视频演练/扫参（不碰相机；路径不存在时换成你的视频）
+python3 scripts/venue_camera_setup.py --skip-camera-scan --skip-verify \
+  --fps 40 --exposure-ms 16 \
+  --clip-path /home/saobing/yc_live_bench/hybrid_probe/data/real_1900_static_300.avi \
+  --eval-frames 80 --yes
+
+# YOLO 扫 score（模型需存在）
+python3 scripts/venue_camera_setup.py --skip-camera-scan --skip-verify \
+  --fps 60 --exposure-ms 10 \
+  --clip-path /home/saobing/yc_live_bench/hybrid_probe/data/real_1900_static_300.avi \
+  --backend yolo --yolo-model models/pretrain_rmcv_512/armor_obb_openvino.xml \
+  --score-thresholds 0.25,0.30,0.35 --eval-frames 60 --yes
+```
+
+> 生成的配置在 `configs/venue_<时间戳>.yaml`，不改原配置；强制 `auto_fire=false`、`keep_friction=false`；不发送云台控制。完整说明、参数含义、故障排查见 [赛场相机参数快速调整](<docs/赛场相机参数快速调整.md>)。
+
+### 6.4 实车云台/闭环（需要下位机串口）`[需串口]` / `[开火验证]`
+
+先准备**本地测试副本**（`configs/sentry_test.yaml` 已在 `.gitignore`，不要提交）：
+
+```bash
+cd /home/saobing/YC_vision
+[ -f configs/sentry_test.yaml ] || cp configs/sentry_hik.yaml configs/sentry_test.yaml   # 不覆盖已有本地副本
+```
+
+编辑 `configs/sentry_test.yaml`，至少确认：
+
+```yaml
+gimbal:
+  mock: false
+  port: /dev/serial/by-id/usb-YueLuEmbedded_Vision_Comm_port_305C35883034-if00
+imu:
+  name: seasky
+aimer:
+  auto_fire: false
+```
+
+```bash
+# 轴检查：发 pitch ±6°/yaw ±6° 单帧；需要 SWA/SWB 已接管（active=1），云台周围安全；会动云台！
+./scripts/gimbal_track_test.sh check
+
+# 只读预览（有串口时只读打开串口；不发 0x0001；先摆靶）
+./scripts/gimbal_track_test.sh preview --config configs/sentry_test.yaml
+
+# 方向复现（推荐第一次）：按 Enter 后只发 1 秒再自动停；手放 SWA
+./scripts/gimbal_track_test.sh track --pitch-sign invert --pulse 1.0
+
+# 连续跟踪：按 Enter 开始/停止发送，q 退出；Ctrl-C 安全退出并清发送标志
+./scripts/gimbal_track_test.sh track --pitch-sign invert --send-hz 60
+
+# 下位机 Pitch 符号已按建议取反修正后使用 normal
+./scripts/gimbal_track_test.sh track --pitch-sign normal --pulse 1.0
+```
+
+```bash
+# [开火验证] 仅在确认安全、靶区清空、手放 SWA、且本地 configs/sentry_test.yaml 已显式设
+# aimer.auto_fire: true 后使用；首次务必短脉冲。当前未做实弹/命中验证，脚本不做安全承诺。
+./scripts/gimbal_track_test.sh track --pitch-sign invert --allow-fire --pulse 0.3
+```
+
+> 没有下位机串口时 `check`/`track` 会直接报错并提示改用 `preview`，不会碰相机/云台；只读预览用 6.1。开火命令会真实发送 `AUTO_FIRE`，默认必须显式 `--allow-fire`；`auto_fire=false` 时任何情况下都不会发送 `AUTO_FIRE`。完整安全顺序见 [WDU 联调 §8.1](<docs/WDU哨兵上下位机联调.md>)。
+
+### 6.5 自动测试/回归（无硬件）`[无硬件]`
+
+```bash
+cd /home/saobing/YC_vision
+
+# 全部自动测试（当前 11/11）
+ctest --test-dir build --output-on-failure
+
+# 单独运行
+./build/unit_test
+./build/solver_pose_test
+./build/pipeline_test
+./build/camera_rotate_180_test
+./build/yolo_obb_test
+./build/wdu_sentry_link_test
+./build/fire_controller_test
+./build/aim_debug_test
+./build/aim_view_overlay_test       # 输出 /tmp 叠加图；无窗口
+./build/infantry_main configs/infantry.yaml --frames=300   # Mock 相机/云台
+./build/sentry_main  configs/sentry.yaml  --frames=300    # Mock 相机/云台
+```
+
+```bash
+# 可选：混合 ROI 离线探针（需要 /home/saobing/yc_live_bench/hybrid_probe/ 的素材与标注）
+./build/hybrid_roi_probe configs/sentry_hik.yaml \
+  /home/saobing/yc_live_bench/hybrid_probe/data/real_1900_static_300.avi \
+  /home/saobing/yc_live_bench/hybrid_probe/annotations/real_1900_static_300.jsonl \
+  global /tmp/real1900_global 300
+# mode 可替换：oracle_vehicle / tracker_roi / bar_cluster；结果在 /tmp/real1900_global.json/.jsonl
+```
+
+### 6.6 常用配置与路径速查
+
+| 配置 | 相机 | 云台 | 典型用途 |
+|---|---|---|---|
+| `configs/sentry_hik.yaml` | 真实海康（120fps/5ms/10dB，强光） | `mock: true` | 只读预览、`sentry_main --display`、离线回放；**不会驱真实云台** |
+| `configs/sentry_hik_yolo_pretrain.yaml` | 真实海康（40fps/5ms） | `mock: true` | YOLO 预训练预览/离线对比 |
+| `configs/sentry_test.yaml` | 真实海康 | 本地副本，通常 `mock: false` | `track`/`check` 实车 bench；不提交 |
+| `configs/sentry.yaml` | Mock | `mock: true` | 无硬件跑通链路/HUD/叠加测试 |
+| `configs/infantry.yaml` | Mock | — | 步兵 Mock 链路 |
+
+| 路径 | 说明 |
+|---|---|
+| `/home/saobing/YC_vision` | 仓库根目录（以下命令都从这里执行） |
+| `/home/saobing/yc_live_bench/preview_serial` | 浏览器实时预览程序（由脚本按静态库自动重编） |
+| `/home/saobing/yc_live_bench/mjpeg_server.py` | 浏览器 MJPEG 服务（默认端口 8765） |
+| `/home/saobing/yc_live_bench/logs/` | 预览/脚本日志（含自动生成的 `preview_mock_*.yaml`） |
+| `/home/saobing/yc_live_bench/hybrid_probe/` | 混合 ROI 探针素材/标注（可选） |
+| `visualization/` | `visualize_video` 生成的浏览器页面与 MP4 |
+| `configs/venue_*.yaml` | `venue_camera_setup.py` 生成的赛场配置 |
+
+### 6.7 构建/环境自检
+
+```bash
+cd /home/saobing/YC_vision
+
+# 环境自检（应输出 RESULT: PASS）
+./scripts/check_env.sh
+
+# 默认构建（不含 OpenVINO；传统检测器够用）
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j"$(nproc)"
+
+# 启用 YOLO/OpenVINO 后端
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+  -DYC_WITH_OPENVINO=ON \
+  -DOpenVINO_DIR=/home/saobing/yc_vision_deps/venv/lib/python3.12/site-packages/openvino/cmake
+cmake --build build -j"$(nproc)"
+
+# 版本信息
+./build/infantry_main --version
+```
+
+> 详细测试说明与验收指标见下一节；相机/云台安全与 WDU 流程见 [WDU 联调](<docs/WDU哨兵上下位机联调.md>)，赛场调参见 [赛场相机参数快速调整](<docs/赛场相机参数快速调整.md>)，YOLO 训练/部署见 [YOLO 训练与部署](<docs/YOLO插件训练与部署.md>)。
+
+
+## 7. 详细测试与验收（原有命令与说明）
 
 ```bash
 # 全部自动测试
@@ -631,7 +875,7 @@ python3 -m http.server 8000
 
 ---
 
-## 7. 代码风格与参考
+## 8. 代码风格与参考
 
 - 采用同济 `/mnt/e/rm/sp_vision_25-main` 的四层结构、命名和注释习惯；仓库内 `.clang-format` 直接取自同济。
 - 2 空格缩进、Allman 大括号、类名 CamelCase、函数/成员 `snake_case`、成员变量尾下划线、头文件保护 `AUTO_AIM__...`。
@@ -642,7 +886,7 @@ python3 -m http.server 8000
 
 ---
 
-## 8. 当前限制与下一步
+## 9. 当前限制与下一步
 
 **阶段一已实现**：传统二值化检测、颜色分类、IPPE+LM PnP、重投影过滤、世界系 6 维 CV-EKF、1v1 单目标跟踪、**3v3 多目标并行跟踪与优先级选目标**、11 维整车模型（离线验证）、线性空气阻力弹道、开火判定、步兵/哨兵双入口、Mock/USB/海康工业相机/串口/DM IMU 接口、WDU 哨兵 Seasky 下位机接口（含下位机 IMU 姿态源与 `b37f761` Pitch/`fire_mode` 接线）、`FireController` 开火门控与 `Gimbal` 心跳保活、`AimDebug`/`Projection`/`aim_overlay` 只读 EKF/开火可视化；**可切换的 YOLO-OBB/OpenVINO 检测后端基础设施已接入**（传统后端仍为默认）。
 
@@ -663,7 +907,7 @@ python3 -m http.server 8000
 
 ---
 
-## 9. 说明
+## 10. 说明
 
 - 本仓库不修改 `开发文档.md`，不主动 git commit。
 - 发现版本不匹配时先跑 `./scripts/check_env.sh`，再核对 `./build/infantry_main --version`。
