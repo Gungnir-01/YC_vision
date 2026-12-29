@@ -14,6 +14,7 @@
 #   check    只做单帧 Yaw/Pitch 轴检查（不需要相机/预览），读下位机 C 板姿态，
 #            并给出应使用 --pitch-sign normal 还是 invert 的结论。
 #   preview  只开浏览器实时预览（http://<NUC-IP>:8765/），不发任何 0x0001，云台不会动。
+#            没有下位机串口时自动改用 mock 云台副本（不打开串口）；有串口时只读打开。
 #   track    开预览 + 真实下位机控制；默认只读，按 Enter 后才开始发 0x0001，
 #            再按 Enter 停止；q 退出。Ctrl-C 随时安全退出并清掉发送标志。
 #            默认禁止真实开火；确认安全后才加 --allow-fire（需配置 aimer.auto_fire=true）。
@@ -69,6 +70,7 @@ REBUILD=0
 ALLOW_FIRE=0
 SERIAL_PORT="${SERIAL_PORT:-}"
 CFG_SERIAL=""
+MOCK_PREVIEW=0
 
 usage() {
   cat <<'EOF'
@@ -81,7 +83,7 @@ usage() {
 子命令:
   check    单帧 Yaw/Pitch 轴检查（不打开相机/预览）。需要 SWA/SWB 已接管 active=1；
            会发送 pitch ±6°、yaw ±6° 单帧并打印下位机 C 板 yaw/pitch 变化。
-  preview  只读浏览器实时预览，不发 0x0001；Ctrl-C 结束。
+  preview  只读浏览器实时预览，不发 0x0001；无下位机串口时自动用 mock 云台（不打开串口）。
   track    浏览器预览 + 真实下位机控制；启动时只读，按 Enter 启用/停止发送，q 退出。
            默认强制 aimer.auto_fire=false（绝不主动发 AUTO_FIRE）；确认安全且要验证
            真实开火时才加 --allow-fire（要求配置中 aimer.auto_fire=true）。
@@ -229,10 +231,11 @@ PY
   fi
 
   local parsed
-  parsed="$(python3 - "$CONFIG" "$expect_auto_fire" <<'PY'
+  parsed="$(python3 - "$CONFIG" "$expect_auto_fire" "$MODE" <<'PY'
 import re, shlex, sys
 path = sys.argv[1]
 want_auto_fire = sys.argv[2]
+mode = sys.argv[3]
 text = open(path, encoding='utf-8').read()
 lines = text.splitlines()
 
@@ -251,12 +254,10 @@ def get(section, key):
     return None
 
 checks = [
-    ('gimbal.mock', 'gimbal', 'mock', 'false'),
     ('aimer.auto_fire', 'aimer', 'auto_fire', want_auto_fire),
     ('gimbal.protocol', 'gimbal', 'protocol', 'seasky'),
     ('gimbal.angle_mode', 'gimbal', 'angle_mode', 'relative'),
     ('camera.name', 'camera', 'name', 'hikrobot'),
-    ('imu.name', 'imu', 'name', 'seasky'),
 ]
 errors = []
 for label, sec, key, want in checks:
@@ -265,6 +266,21 @@ for label, sec, key, want in checks:
         errors.append(f'{label} 缺失（需要 {want}）')
     elif got.lower() != want:
         errors.append(f'{label}={got}（需要 {want}）')
+mock = get('gimbal', 'mock')
+if mock is None:
+    errors.append('gimbal.mock 缺失（需要 true 或 false）')
+elif mock.lower() not in ('true', 'false'):
+    errors.append(f'gimbal.mock={mock}（需要 true 或 false）')
+elif mode != 'preview' and mock.lower() != 'false':
+    errors.append(f'gimbal.mock={mock}（track/check 需要 false；没有下位机时请用 preview）')
+imu = get('imu', 'name')
+if imu is None:
+    errors.append('imu.name 缺失')
+elif mode == 'preview':
+    if imu.lower() not in ('seasky', 'mock'):
+        errors.append(f'imu.name={imu}（preview 支持 seasky 或 mock）')
+elif imu.lower() != 'seasky':
+    errors.append(f'imu.name={imu}（track/check 需要 seasky）')
 port = get('gimbal', 'port')
 if not port:
     errors.append('gimbal.port 缺失')
@@ -272,17 +288,72 @@ if errors:
     print('\n'.join(errors), file=sys.stderr)
     sys.exit(1)
 print('CFG_SERIAL=' + shlex.quote(port))
+print('CFG_MOCK=' + shlex.quote(mock.lower()))
+print('CFG_IMU=' + shlex.quote(imu))
 PY
 )" || {
     if [ "$ALLOW_FIRE" -eq 1 ]; then
-      die "配置校验失败: $CONFIG（--allow-fire 需要 gimbal.mock=false、aimer.auto_fire=true、seasky/relative、hikrobot、seasky；请先把配置中的 aimer.auto_fire 改为 true）"
+      die "配置校验失败: $CONFIG（--allow-fire 需要 aimer.auto_fire=true、seasky/relative、hikrobot；track/check 还需 gimbal.mock=false、imu.name=seasky）"
     fi
-    die "配置校验失败: $CONFIG（需要 gimbal.mock=false、aimer.auto_fire=false、seasky/relative、hikrobot、seasky）"
+    die "配置校验失败: $CONFIG（需要 aimer.auto_fire=false、seasky/relative、hikrobot；track/check 还需 gimbal.mock=false、imu.name=seasky）"
   }
   eval "$parsed"
   [ -n "${CFG_SERIAL:-}" ] || die "无法读取 gimbal.port"
+
+  if [ "$MODE" = "preview" ]; then
+    if [ "${CFG_MOCK:-false}" = "true" ]; then
+      MOCK_PREVIEW=1
+      info "只读预览：配置已是 mock 云台（不打开下位机串口、不发送任何 0x0001）"
+    elif [ ! -e "$CFG_SERIAL" ]; then
+      # 无下位机串口：生成一个只读 mock 云台副本，避免 preview_serial 打开串口失败。
+      local stamp mock_cfg
+      stamp="$(date +%Y%m%d_%H%M%S)"
+      mkdir -p "$BENCH_DIR/logs"
+      mock_cfg="$BENCH_DIR/logs/preview_mock_${stamp}.yaml"
+      python3 - "$CONFIG" "$mock_cfg" <<'PY'
+import re, sys
+src, dst = sys.argv[1], sys.argv[2]
+text = open(src, encoding='utf-8').read()
+
+def set_key(text, section, key, value):
+    lines = text.splitlines()
+    in_sec = False
+    for i, line in enumerate(lines):
+        if re.match(rf'^{re.escape(section)}:\s*(#.*)?$', line):
+            in_sec = True
+            continue
+        if in_sec:
+            if re.match(r'^[A-Za-z_][\w-]*:\s*', line):
+                break
+            m = re.match(rf'^(\s+{re.escape(key)}:\s*)([^#\n]*)(#.*)?$', line)
+            if m:
+                comment = ('  ' + m.group(3).strip()) if m.group(3) else ''
+                lines[i] = m.group(1) + value + comment
+                return '\n'.join(lines) + '\n'
+    raise SystemExit(f'找不到 {section}.{key}')
+
+for sec, key, val in [('gimbal', 'mock', 'true'), ('imu', 'name', 'mock'), ('aimer', 'auto_fire', 'false')]:
+    text = set_key(text, sec, key, val)
+open(dst, 'w', encoding='utf-8').write(text)
+print(f'[mock-preview] {dst}')
+PY
+      [ -f "$mock_cfg" ] || die "生成 mock 云台预览配置失败: $mock_cfg"
+      CONFIG="$mock_cfg"
+      MOCK_PREVIEW=1
+      info "未找到下位机串口 $CFG_SERIAL：只读预览改用 mock 云台副本 $CONFIG"
+      info "（不打开串口、不发送任何 0x0001；画面/HUD 仍显示检测、跟踪、瞄准命令）"
+    else
+      info "只读预览使用真实云台串口 $CFG_SERIAL（只读，不发送任何 0x0001）"
+    fi
+  else
+    [ -e "$CFG_SERIAL" ] || die "下位机串口不存在: $CFG_SERIAL；请检查 USB/供电，或先用 ./scripts/gimbal_track_test.sh preview 看相机自瞄窗口（无需串口）"
+    if [ ! -r "$CFG_SERIAL" ] || [ ! -w "$CFG_SERIAL" ]; then
+      die "当前用户无法读写串口 $CFG_SERIAL（当前组: $(id -nG)）；请重新登录使 dialout 生效，或临时用: sg dialout -c '<本脚本命令>'"
+    fi
+  fi
+
   if [ "$ALLOW_FIRE" -eq 1 ]; then
-    info "配置通过: $CONFIG (gimbal.mock=false, auto_fire=true, seasky, angle_mode=relative)"
+    info "配置通过: $CONFIG (gimbal.mock=${CFG_MOCK}, auto_fire=true, seasky, angle_mode=relative)"
     if [ "$MODE" = "track" ]; then
       warn "--allow-fire 已开启：Aimer 进入容差后 FireController 会真实发送 AUTO_FIRE (0x0009，至少保持 min_on_ms)！"
       warn "首次开火务必：确认云台方向/符号与靶子安全，优先 --pulse 0.2~0.5 做短脉冲；手放 SWA 可随时上拨。"
@@ -293,7 +364,7 @@ PY
       warn "--allow-fire 已开启（$MODE 模式只读，不会发送任何 0x0001/AUTO_FIRE；仅配置校验与 HUD 决策显示）。"
     fi
   else
-    info "配置通过: $CONFIG (gimbal.mock=false, auto_fire=false, seasky, angle_mode=relative)"
+    info "配置通过: $CONFIG (gimbal.mock=${CFG_MOCK}, auto_fire=false, seasky, angle_mode=relative)"
   fi
 }
 
@@ -404,15 +475,20 @@ check_no_services() {
 }
 
 check_hardware() {
-  local serial="$1"
+  local serial="${1:-}"
   echo "[gimbal-test] 检查设备..."
   lsusb 2>/dev/null | grep -qi '2bdf:0001' || die "未发现海康 MV-CS016-10UC（lsusb 无 2bdf:0001）；请检查 USB3 线和供电"
-  [ -e "$serial" ] || die "串口不存在: $serial"
-  if [ ! -r "$serial" ] || [ ! -w "$serial" ]; then
-    echo "错误: 当前用户无法读写串口 $serial" >&2
-    echo "当前用户组: $(id -nG)" >&2
-    echo "请确认已加入 dialout 组并重新登录；临时可用: sg dialout -c '<本脚本命令>'" >&2
-    exit 1
+  if [ "$MODE" = "preview" ] && [ "$MOCK_PREVIEW" -eq 1 ]; then
+    echo "[gimbal-test] mock 云台只读预览：跳过下位机串口检查（不打开串口、不发 0x0001）"
+  else
+    [ -n "$serial" ] || die "缺少下位机串口路径"
+    [ -e "$serial" ] || die "串口不存在: $serial"
+    if [ ! -r "$serial" ] || [ ! -w "$serial" ]; then
+      echo "错误: 当前用户无法读写串口 $serial" >&2
+      echo "当前用户组: $(id -nG)" >&2
+      echo "请确认已加入 dialout 组并重新登录；临时可用: sg dialout -c '<本脚本命令>'" >&2
+      exit 1
+    fi
   fi
   check_no_services
   if ss -ltn 2>/dev/null | awk '{print $4}' | grep -Eq "[:.]${PORT}$"; then
@@ -510,7 +586,11 @@ print_browser_info() {
   echo "=============================================================="
   echo " 浏览器实时预览: http://${ip}:${PORT}/"
   echo " 如局域网打不开: 在 VS Code Ports 转发 ${PORT} 后打开 http://127.0.0.1:${PORT}/"
-  echo " 当前下位机模式: $(current_mode)（1=AUTO_AIM / 0=IDLE）"
+  if [ "$MOCK_PREVIEW" -eq 1 ]; then
+    echo " 当前云台模式: mock 云台（不打开串口、不发 0x0001；HUD 仍显示检测/跟踪/瞄准命令）"
+  else
+    echo " 当前下位机模式: $(current_mode)（1=AUTO_AIM / 0=IDLE）"
+  fi
   echo " 预览日志: $PREVIEW_OUT"
   echo "=============================================================="
 }
@@ -533,7 +613,11 @@ run_check() {
 
 run_preview() {
   start_services
-  echo "只读预览模式：不发送任何 0x0001，云台不会动。"
+  if [ "$MOCK_PREVIEW" -eq 1 ]; then
+    echo "mock 云台只读预览：不打开下位机串口、不发送任何 0x0001，云台不会动；画面/HUD 与实车相同。"
+  else
+    echo "只读预览模式：不发送任何 0x0001，云台不会动。"
+  fi
   if [ "$ALLOW_FIRE" -eq 1 ]; then
     echo "提示: 只读预览不会发送任何 0x0001；--allow-fire 在此模式只影响配置校验/HUD 决策显示。"
   fi

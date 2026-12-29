@@ -564,6 +564,10 @@ transform:
    （应显示 `TX: send=OFF (read-only preview / no frames)`）、图面叠加与 HUD。
    左上方 `CAM FRAME` 面板在 y=146，显示 `theta_h/theta_v`、目标像素/距离、洋红光轴与
    灰画面中心。用于确认画面正立、跟踪/EKF/11D 估计与 HUD，**不会**驱动云台或摩擦轮。
+   灰画面中心。用于确认画面正立、跟踪/EKF/11D 估计与 HUD，**不会**驱动云台或摩擦轮。
+   **没有下位机串口也可以看**：脚本会自动生成 mock 云台副本（不打开串口、不发 `0x0001`）；
+   也可指定 `--config configs/sentry_hik.yaml`（`gimbal.mock=true`）使用强光 5 ms/10 dB/120 fps 配置。
+   `track`/`check` 仍需要真实串口，缺失时会提前报错并提示改用 `preview`。
 2. **轴检查（会动云台；需 SWA/SWB 已接管）**：
    ```bash
    ./scripts/gimbal_track_test.sh check

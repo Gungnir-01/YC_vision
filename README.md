@@ -407,6 +407,7 @@ camera:
 - **Pitch 符号**：下位机 `b37f761` 把 `+Δpitch` 当抬头，与上位机“下正”相反；`scripts/gimbal_track_test.sh` 默认 `--pitch-sign invert`、`preview_serial --invert-pitch` 在发送前取反；`sentry_main` 未取反，直接驱动下位机前必须对齐（见 [WDU 联调 §4/§7](<docs/WDU哨兵上下位机联调.md>)）。
 - **停火时序**：下位机约 100 ms 无 `0x0001` 才离线关摩擦轮/拨弹；停发后仍会执行最后收到的 `fire_mode` 到看门狗，短脉冲不等于精确发数。**SWB 上拨不会清空下位机已存的 `fire_mode`**；急停以 **SWA** 为准。
 - **实车顺序**：先只读预览（`gimbal_track_test.sh preview`）→ 轴检查/无开火方向复现（`auto_fire=false`）→ 空弹 dry-run（本地副本 `auto_fire=true` + `--allow-fire --pulse`）→ 实弹仅在用户确认、SWA 随时可上拨、靶区安全时进行。**当前未做实弹/命中验证**，在空弹 dry-run 通过前不要开火。
+- **无下位机串口只看相机自瞄窗口**：`./scripts/gimbal_track_test.sh preview` 在串口缺失时会自动复制一份 mock 云台配置（不打开串口、不发 `0x0001`）；也可用 `preview --config configs/sentry_hik.yaml`（`gimbal.mock=true`，强光 5 ms/10 dB/120 fps）直接看真实相机 + 检测/跟踪/瞄准 HUD。`track`/`check` 仍需要真实串口，缺少时会提前报错并提示改用 `preview`。
 - **无目标时**：WDU 接管期间（`keep_friction=true`）发 `0x0002`（保摩擦轮/停拨弹/冻结云台/不切手动）；SP 或 `IDLE` 发 `control=false`/mode=0。
 
 ---
