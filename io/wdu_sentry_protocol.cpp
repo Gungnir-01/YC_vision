@@ -132,11 +132,16 @@ std::uint16_t aim_flags(const Command & command)
     if (command.fire) {
       fire_mode = kFireAutoFire;
       target_state = kTargetReadyToFire;
+    } else if (command.safe_no_fire) {
+      // 安全跟踪：云台照常接收目标角（target_state=CONVERGING），但火控明确置
+      // NO_FIRE（下位机摩擦轮 OFF、拨弹停），不依赖 AUTO_AIM 的“只保摩擦轮”语义。
+      fire_mode = kFireNoFire;
+      target_state = kTargetConverging;
     } else {
       fire_mode = kFireAutoAim;
       target_state = kTargetConverging;
     }
-  } else if (command.keep_friction) {
+  } else if (command.keep_friction && !command.safe_no_fire) {
     // WDU 下位机只有 AUTO_AIM/AUTO_FIRE 才保持摩擦轮；无有效瞄准时用
     // AUTO_AIM + NO_TARGET 保摩擦轮，同时让下位机冻结云台目标角。
     fire_mode = kFireAutoAim;

@@ -33,6 +33,14 @@ public:
   bool temp_lost_lead() const { return temp_lost_lead_; }
   double max_lead_m() const { return max_lead_m_; }
 
+  // 运行期 pitch 偏置（deg，下正；负值=上抬）。用于现场弹着标定，不重启即可生效；
+  // 当前预览通过 --pitch-trim-file 实时写入。范围限幅 ±5°；0=回到配置 pitch_offset。
+  void set_pitch_offset_deg(double deg);
+  double pitch_offset_deg() const;
+  // 运行期 yaw 偏置（deg，左正右负；负值=向右修）。世界系/云台 yaw 左正。
+  void set_yaw_offset_deg(double deg);
+  double yaw_offset_deg() const;
+
 private:
   double yaw_offset_ = 0.0;   // rad
   double pitch_offset_ = 0.0; // rad
@@ -50,6 +58,10 @@ private:
   // air_resistance_k_ 是按当前温度/气压密度修正后的实际使用值。
   double air_resistance_k_ref_ = 0.0;
   double air_resistance_k_ = 0.0;
+
+  // 弹速标定覆盖：>0 时忽略下位机 0x0002 的 bullet_speed（当前下位机固定发 30），
+  // 用于实弹弹道标定/临时验证；0=使用下位机上报值。有效范围 10~40 m/s。
+  double bullet_speed_override_ = 0.0;
 
   bool relative_angles_ = false;
 };

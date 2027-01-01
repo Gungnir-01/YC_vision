@@ -19,6 +19,8 @@ training/armor_obb/
 ├── export_onnx.py          # fixed-shape ONNX export + manifest + optional OpenVINO + latency benchmark
 ├── check_dataset.py        # OBB dataset validator + train/val split helper + synthetic smoke dataset
 ├── prepare_rmcv_armor.py   # optional: convert the public rmcv/armor WebDataset to this kit's 4-class OBB format
+├── auto_annotate_lightbar.py # fit lightbar OBBs inside existing full-plate AABBs (2026-12-30 own data)
+├── auto_continue_video.py  # sample video -> v2 pseudo-labels -> merge old data (2026-12-31)
 ├── PRETRAIN_RMCV.md        # public rmcv/armor pretraining record (sources, mapping, split, results)
 ├── smoke_test.py           # end-to-end CPU smoke test (writes everything under /tmp)
 ├── ultralytics_compat.py   # offline default + serial data-scan fallback for restricted sandboxes
@@ -246,8 +248,13 @@ class x1 y1 x2 y2 x3 y3 x4 y4
 * **Do not** use 5-column detect labels; they are rejected by
   `check_dataset.py` and misinterpreted by Ultralytics OBB training.
 * **Do not** use 8-column polygons without a class.
-* Label the armor plate (not individual light bars); use the rotated rectangle
-  around the full plate.  Required side at 960 input: **≥ 2 px** (the OBB loss
+* Label the **lightbar rectangle** (the two lightbars' centre-line/endpoint
+  corners; width ≈ lightbar centre distance, height ≈ lightbar length), **not**
+  a single light bar and **not** the full tall dark plate of the self-made
+  target.  This repository's C++ `Solver` uses `lightbar_length=0.056 m` and
+  `small_armor_width=0.135 m`; public qdu/rmcv labels are also lightbar
+  rectangles (aspect ≈ 2:1).  Full-plate boxes on tall self-made plates make PnP
+  use the wrong height.  Required side at 960 input: **≥ 2 px** (the OBB loss
   drops targets with `w` or `h < 2 px`); `check_dataset.py` warns below that.
 * Images without a label file (or empty label files) are **background /
   negative** samples; allowed.  Pass `--require-labels` to forbid them.
@@ -401,6 +408,18 @@ Notes:
 * `--init-weights` loads a checkpoint and builds a fresh model (optimizer,
   EMA, epoch reset) with the checkpoint's `yaml` config and class names;
   `--resume` restores optimizer state from `last.pt`.
+* 2026-12-30 自采数据演练（117 张、2 类 AABB → 4 类中的 small、从公开预训练
+  `--init-weights` 继续训练 40 epochs，best val mAP50 0.920 / mAP50-95 0.530）记录在
+  [OWN_PILOT_20261230.md](OWN_PILOT_20261230.md)；这是流程 pilot，不是最终模型。
+  2 类 AABB 专用转换脚本为 `prepare_own_pilot.py`；因整板框与 C++/公开灯条几何不一致，
+  随后用 `auto_annotate_lightbar.py` 自动生成灯条 OBB 并重训 v2（best mAP50 0.933 /
+  mAP50-95 0.633），见 [OWN_LIGHTBAR_20261230.md](OWN_LIGHTBAR_20261230.md)。
+* 2026-12-31 亮场 3 ms 30 s 视频自动续训：`auto_continue_video.py` 抽帧/v2 预标注，
+  合并后从 v2 训练 v3（best val mAP50 0.967 / mAP50-95 0.673），并记录独立召回限制，
+  见 [OWN_BRIGHT_20261231.md](OWN_BRIGHT_20261231.md)。
+* 2026-12-31 亮场续训 v4：bright_b 入训、bright_c 整段留出；v3 在 c 独立检出 80.0%，
+  v4 在 c 独立检出 97.0%（帧检出率，非 mAP），见
+  [OWN_BRIGHT_V4_20261231.md](OWN_BRIGHT_V4_20261231.md)。
 * Outputs: `runs/armor_obb/mnv3s_obb_960/weights/{best,last}.pt`,
   `results.csv`, `args.yaml`, etc.  Checkpoints save `model`, `ema`,
   `train_args`, `train_results` and the model YAML (including the custom

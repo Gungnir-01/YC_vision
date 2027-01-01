@@ -28,6 +28,9 @@ enum class FireReason
   Firing,
   Holding,
   AutoFireDisabled,
+  LiveFireNotArmed,
+  SafeTracking,
+  TxDisabled,  // 预览发送标志不存在/被撤防：决策仅供参考，未发任何 0x0001
   NoTarget,
   TargetNotInitialized,
   TargetNotUpdated,
@@ -56,6 +59,8 @@ struct FireStatus
   bool hold_active = false;       // 处于 min_on_ms 最短保持窗口
   bool keep_friction = false;     // 是否请求 AUTO_AIM 保摩擦轮
   bool auto_fire = false;         // 配置中的总开关
+  bool live_fire_armed = false;   // 是否显式 --allow-fire（默认 false，AUTO_FIRE 永不发送）
+  bool safe_tracking = false;     // --tracking-only：仅 NO_FIRE 安全跟踪，摩擦轮/拨弹停
   FireReason reason = FireReason::Idle;
   double held_ms = 0.0;
   double aligned_ms = 0.0;
@@ -81,7 +86,14 @@ public:
 
   bool seasky() const { return seasky_; }
   bool enabled() const { return enabled_; }
-  bool keep_friction() const { return enabled_ && seasky_ && keep_friction_; }
+  bool keep_friction() const { return enabled_ && seasky_ && keep_friction_ && !safe_tracking_; }
+  bool allow_live_fire() const { return allow_live_fire_; }
+  bool safe_tracking() const { return safe_tracking_; }
+
+  // 安全闸：默认不允许 AUTO_FIRE；必须显式 --allow-fire 且配置 auto_fire=true 才可开火。
+  // safe_tracking=true 时即使 --allow-fire 也强制 NO_FIRE（云台仍跟踪）。
+  void set_allow_live_fire(bool allow);
+  void set_safe_tracking(bool safe);
 
   void reset();
 
@@ -93,6 +105,8 @@ private:
   bool seasky_ = false;
   bool enabled_ = true;
   bool auto_fire_ = true;
+  bool allow_live_fire_ = false;  // 默认闭锁：没有显式 --allow-fire 绝不发 AUTO_FIRE
+  bool safe_tracking_ = false;    // 安全跟踪：仅 NO_FIRE，云台仍跟踪
   bool keep_friction_ = true;
   double min_on_ms_ = 250.0;
   double release_tolerance_deg_ = 4.0;

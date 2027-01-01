@@ -289,9 +289,9 @@ void draw_hud(
           "TARGET: {}  |  dist: {:.2f} m  |  yaw: {:.1f} deg  pitch: {:.1f} deg  |  fire: {}",
           target_text, info.distance_m, tools::rad2deg(command.yaw),
           tools::rad2deg(command.pitch), command.fire ? "ON" : "OFF")
-      : "TARGET: --  |  waiting for gimbal AUTO_AIM (enable SWA + SWB)";
+      : "!! MANUAL/IDLE: VRA RIGHT = BURST FIRE; keep VRA LEFT / SWA UP; SWB != stop !!";
   if (auto_aim && !info.fire_mode.empty()) line2 += tools::format(" [{}]", info.fire_mode);
-  if (!info.send_enabled) line2 += "  send: OFF";
+  if (auto_aim && !info.send_enabled) line2 += "  send: OFF";
 
   const int y1 = pad + 22;
   const int y2 = y1 + line_h;
@@ -300,7 +300,7 @@ void draw_hud(
     cv::LINE_AA);
   cv::putText(
     img, line2, cv::Point(pad, y2), cv::FONT_HERSHEY_SIMPLEX, 0.68,
-    auto_aim ? state_color(state) : cv::Scalar(0, 220, 255), 2, cv::LINE_AA);
+    auto_aim ? state_color(state) : cv::Scalar(0, 0, 255), 2, cv::LINE_AA);
   if (has_vehicle_line) {
     cv::putText(
       img, vehicle_line, cv::Point(pad, y2 + line_h), cv::FONT_HERSHEY_SIMPLEX, 0.58,

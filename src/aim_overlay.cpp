@@ -564,11 +564,13 @@ void draw_fire_panel(
   }
 
   const std::string send_text =
-    overlay.tx_enabled
-      ? tools::format("TX: send=ON age={:.0f}ms mode={} target={}",
-                      overlay.tx_age_ms, fire_mode_label(overlay.tx_fire_mode),
-                      target_state_label(overlay.tx_target_state))
-      : std::string("TX: send=OFF (read-only preview / no frames)");
+    overlay.manual_mode
+      ? std::string("TX: STOPPED (manual/IDLE; upper sends nothing)")
+      : overlay.tx_enabled
+          ? tools::format("TX: send=ON age={:.0f}ms mode={} target={}", overlay.tx_age_ms,
+                          fire_mode_label(overlay.tx_fire_mode),
+                          target_state_label(overlay.tx_target_state))
+          : std::string("TX: send=OFF (read-only preview / no frames)");
   line(send_text, overlay.tx_enabled ? kCyan : kOrange);
   line(
     tools::format(
@@ -576,16 +578,33 @@ void draw_fire_panel(
       overlay.fire != nullptr ? (overlay.fire->keep_friction ? "ON" : "OFF") : "--",
       overlay.heartbeat_enabled ? "ON" : "OFF", overlay.heartbeat_active ? "(ACTIVE)" : ""),
     kMuted);
-  std::string lower = "LOWER: no feedback (n/a); expected ";
-  if (overlay.tx_fire_mode == 1) {
-    lower += "friction=ON feed=ON";
-  } else if (overlay.tx_fire_mode == 2) {
-    lower += "friction=ON feed=STOP";
+  if (overlay.manual_mode) {
+    // 手动模式：下位机不接收上位机控制；VRA 右区可直接连发，SWB 上拨不是停火！
+    line("LOWER: MANUAL - VRA/SWD controls fire!", kRed);
+    line("!! VRA RIGHT=BURST; VRA LEFT/SWA UP; SWB!=stop !!", kRed);
+  } else if (overlay.safe_tracking) {
+    line("LOWER: SAFE TRACKING (NO_FIRE): friction=OFF feed=STOP", kGreen);
+    line("     gimbal tracks; NO_FIRE only (no AUTO_AIM/AUTO_FIRE)", kGreen);
   } else {
-    lower += "friction=OFF feed=STOP";
+    std::string lower;
+    if (!overlay.tx_enabled) {
+      lower = "LOWER: TX STOPPED (no frames; watchdog stops feed)";
+    } else {
+      lower = "LOWER: no feedback (n/a); expected ";
+      if (!overlay.live_fire_armed) {
+        lower += "AUTO_FIRE BLOCKED (no --allow-fire); ";
+      }
+      if (overlay.tx_fire_mode == 1) {
+        lower += "friction=ON feed=ON";
+      } else if (overlay.tx_fire_mode == 2) {
+        lower += "friction=ON feed=STOP";
+      } else {
+        lower += "friction=OFF feed=STOP";
+      }
+    }
+    line(lower, overlay.tx_enabled ? kMuted : kOrange);
   }
-  line(lower, kMuted);
-  if (aim != nullptr && aim->status == AimStatus::Ok) {
+  if (!overlay.manual_mode && aim != nullptr && aim->status == AimStatus::Ok) {
     line(
       tools::format(
         "LEAD raw={:.2f} -> {:.2f}m{}  fire_req={}", aim->lead_raw_m, aim->lead_clamped_m,

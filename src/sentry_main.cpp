@@ -48,6 +48,8 @@ const std::string keys =
   "{@config-path | configs/sentry.yaml | yaml 配置文件路径}"
   "{frames n | 0 | 运行帧数，0 表示无限}"
   "{display d | false | 是否显示调试画面}"
+  "{allow-fire | false | 显式允许发送 AUTO_FIRE；默认闭锁，需同时配置 aimer.auto_fire=true}"
+  "{tracking-only | false | 安全跟踪：只发 NO_FIRE（摩擦轮 OFF/拨弹停），云台仍跟踪；禁火}"
   "{log-level l | | 日志级别 debug/info/warn/error，空则读配置}";
 
 }  // namespace
@@ -90,6 +92,11 @@ int main(int argc, char ** argv)
       show = false;
     }
 
+    // 安全闸：默认不允许 AUTO_FIRE；必须显式 --allow-fire 且配置 auto_fire=true。
+    // --tracking-only 时仅发 NO_FIRE（摩擦轮 OFF/拨弹停），云台仍跟踪。
+    const bool allow_fire = cli.get<bool>("allow-fire");
+    const bool tracking_only = cli.get<bool>("tracking-only");
+
     const double log_interval = tools::read<double>(debug, "log_interval", 1.0);
 
     tools::Exiter exiter;
@@ -105,7 +112,18 @@ int main(int argc, char ** argv)
     auto_aim::Tracker tracker(config_path);
     auto_aim::Aimer aimer(config_path);
     auto_aim::FireController fire_controller(config_path);
-    gimbal.set_heartbeat_enabled(fire_controller.keep_friction());
+    const bool config_auto_fire = tools::read<bool>(config["aimer"], "auto_fire", false);
+    if (tracking_only && allow_fire) {
+      tools::logger()->warn("[SAFETY] --tracking-only overrides --allow-fire; NO_FIRE only");
+    }
+    if (allow_fire && !tracking_only && !config_auto_fire) {
+      tools::logger()->warn(
+        "[SAFETY] --allow-fire set but config aimer.auto_fire=false; AUTO_FIRE stays blocked");
+    }
+    fire_controller.set_allow_live_fire(allow_fire && !tracking_only && config_auto_fire);
+    if (tracking_only) fire_controller.set_safe_tracking(true);
+    // 心跳只在真正 AUTO_AIM + 可发送时启用（下面每帧按状态更新）。
+    gimbal.set_heartbeat_enabled(false);
 
     int frame_count = 0;
     int fps_frames = 0;
@@ -158,8 +176,9 @@ int main(int argc, char ** argv)
       last_tx_time = std::chrono::steady_clock::now();
       has_tx = true;
     };
-    auto fill_tx_overlay = [&](aim_view::DebugOverlay & overlay) {
-      overlay.tx_enabled = true;
+    auto fill_tx_overlay = [&](aim_view::DebugOverlay & overlay, bool tx_enabled) {
+      overlay.tx_enabled = tx_enabled;
+      overlay.manual_mode = !tx_enabled;
       overlay.tx_hz = 0.0;
       overlay.tx_age_ms = has_tx ? tools::delta_time(std::chrono::steady_clock::now(), last_tx_time) * 1000.0 : -1.0;
       overlay.tx_fire_mode = has_tx ? last_tx_fire_mode : -1;
@@ -192,20 +211,26 @@ int main(int argc, char ** argv)
       const io::GimbalState state = gimbal.state();
       if (state.mode != last_mode) {
         tools::logger()->info("[main] gimbal mode -> {}", static_cast<int>(state.mode));
+        if (state.mode != io::GimbalMode::AUTO_AIM) {
+          tools::logger()->warn(
+            "[SAFETY] lower IDLE/manual: upper TX stopped; VRA/SWD control fire "
+            "independently! Keep VRA LEFT, SWA UP; SWB up is NOT a fire stop");
+        }
         last_mode = state.mode;
       }
 
       if (state.mode != io::GimbalMode::AUTO_AIM) {
+        // 手动/IDLE：上位机不发送任何 0x0001；停止心跳（下位机看门狗会自行停发射）。
+        // 下位机此时由 VRA/SWD 直接控制，绝不能用“上位机没发 AUTO_FIRE”推断不会开火。
         auto_aim::FireStatus idle_fire;
         const io::Command idle_command = fire_controller.idle(state, &idle_fire);
-        gimbal.send(idle_command);
-        update_tx(idle_command);
+        gimbal.set_heartbeat_enabled(false);
         if (show) {
           const std::list<auto_aim::Armor> no_armors;
           const std::list<auto_aim::Target> no_targets;
           aim_view::DebugOverlay overlay;
           overlay.fire = &idle_fire;
-          fill_tx_overlay(overlay);
+          fill_tx_overlay(overlay, false);
           if (!show_view(img, no_armors, no_targets, idle_command, state, -1.0, &overlay)) {
             quit_by_user = true;
           }
@@ -213,6 +238,7 @@ int main(int argc, char ** argv)
         ++frame_count;
         continue;
       }
+      gimbal.set_heartbeat_enabled(fire_controller.keep_friction());
 
       // 哨兵核心：IMU 四元数 -> 世界系。
       // 用 timestamp - 1ms 取帧时刻附近的姿态，避免 IMU 最新样本比图像“超前”。
@@ -253,7 +279,9 @@ int main(int argc, char ** argv)
         overlay.aim = &aim_debug;
         overlay.projection = &projection;
         overlay.fire = &fire_status;
-        fill_tx_overlay(overlay);
+        overlay.safe_tracking = fire_controller.safe_tracking();
+        overlay.live_fire_armed = fire_controller.allow_live_fire();
+        fill_tx_overlay(overlay, true);
         if (!show_view(img, armors, targets, command, state, latency_ms, &overlay)) {
           quit_by_user = true;
         }

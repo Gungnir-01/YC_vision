@@ -1,0 +1,184 @@
+# =============================================================================
+# DATASET CAPTURE ONLY — 当前室内 40 fps / 16 ms / 12 dB，只用于采图。
+#
+# 用途：./scripts/capture_dataset.sh（同一套内参标定浏览器窗口，--mode dataset）
+# 不是部署/瞄准配置；不要用本配置跑实车开火。相机/镜头/对焦/分辨率/旋转沿用
+# 2026-12-27 新相机内参标定，曝光增益不改变内参。若换到强光场地，可改用
+# configs/sentry_test.yaml（5 ms / 10 dB）或对应赛场配置后重采；训练、验证和部署
+# 必须使用同一曝光域，不能只在一个曝光下训练、在另一个曝光下验收。
+# =============================================================================
+# ============================================================
+# 哨兵实车相机配置：海康机器人 MV-CS016-10UC + MVL-HF0628M-6MPE 6 mm
+#
+# 相机：MV-CS016-10UC（Sony IMX273, 1/2.9", 3.45 um, 1440x1080, BayerRG8）
+# 镜头：MVL-HF0628M-6MPE（6 mm 定焦，手动光圈/对焦，赛前锁死）
+# 视场角约 43.0°(H) x 33.2°(V)（按本次实测内参估算）；内参/畸变已用 9x7 ChArUco 标定
+# （新相机 DB3862068，2026-12-27，50/60 张有效，当前锁定的光圈/对焦，固定 k3=0，
+#  RMS 0.2982 px，最大板面倾角 46.4°；原始图与标定结果见 data/calibration/）。
+#
+# 使用前必须做：
+#   1. 安装海康 MVS Linux SDK（默认 /opt/MVS）
+#   2. cmake -S . -B build -DMVS_SDK_ROOT=/opt/MVS
+#   3. 重调对焦/光圈、改分辨率或换镜头后重标内参；相机->云台外参、云台->IMU 安装矩阵仍待标定
+#
+# 本文件默认让云台走 Mock（Gimbal Mock 时 IMU 源返回恒等姿态），便于单独验证相机链路；
+# 接电控后把 gimbal.mock 改为 false；imu.name 已默认 seasky（下位机 C 板 IMU）。
+# WDU 哨兵云台协议已配为 gimbal.protocol=seasky + angle_mode=relative；
+# 控制权在下位机 SWB（下拨且 SWA 使能后上位机才进入自瞄）。
+# ============================================================
+enemy_color: blue
+
+camera:
+  name: hikrobot
+  # 相机倒置安装：采集线程把原始帧旋转 180° 后再送入检测/显示/录像；
+  # transform 内参/畸变按旋转后的正立画面标定（见下方 transform 注释）。
+  rotate_180: true
+  exposure_ms: 16.0
+  gain: 12.0
+  hikrobot:
+    device_index: 0            # 多相机时用 serial_number 指定更可靠
+    serial_number: "DB3862068"  # 新相机（2026-12-27）；清空则按 device_index 自动选择
+    width: 1440
+    height: 1080
+    fps: 40                    # 保持 40 fps；16 ms 曝光
+    exposure_us: 16000         # 2026-12-30 当前室内实测：40 fps/16 ms/12 dB，画面均值约 31
+    gain_db: 12.0              # 当前室内建议 12 dB
+    pixel_format: BayerRG8     # 彩色相机原生 Bayer；不要用 BGR8 浪费 USB3 带宽
+    timeout_ms: 1000
+    image_node_num: 4
+
+# 内参/畸变：2026-12-27 新相机 DB3862068 实测（9x7 ChArUco 27mm，50/60 张有效，
+# 固定 k3=0，RMS 0.2982 px，最大板面倾角 46.4°；原始图/结果见 data/calibration/）。
+# 相机倒置安装且 camera.rotate_180=true；标定采图与 PnP 都在旋转后的正立画面上，
+# 所以下面直接是正立画面口径（不是旧相机 DB0159599 的 2026-12-22 标定，也不是换算值）。
+# 只对当前镜头、锁定光圈/对焦和 1440x1080 分辨率有效；重调对焦/光圈、改分辨率/ROI
+# 或换镜头后必须重标；关闭 rotate_180 或切回正装时需按 180° 公式换算回原始画面
+# （cx'=W-1-cx、cy'=H-1-cy、p1'/p2' 取反）或重新标定。详见 README「相机倒置安装」。
+# 相机->云台外参为 2026-12-31 实车标定有效值（见下方注释）；仍需 2/3/5m 卷尺/方向验收。
+transform:
+  camera_matrix: [1829.3433007053247, 0, 756.68098171218298, 0, 1814.4614656512711, 481.71788011864578, 0, 0, 1]
+  distort_coeffs: [-0.05336895472989342, 0.15314047353023477, -0.0053057015177704848, -0.0012042742870273305, 0]
+  # 相机系(旋转后正立画面：x右,y下,z前) -> 云台系(x前,y左,z上)：
+  # 2026-12-31 哨兵实车外参标定（9x7 ChArUco 27mm，混合俯仰/偏航 9 姿态×2 张，板/机位同一会话固定；
+  # t 以 pitch 轴为原点，URDF 俯仰轴偏移 p_pitch=(0,-0.0865,+0.258)m）。全局重投影 RMS 1.69 px；
+  # R 相对理想轴线有约 (+4.5°/-1.4°/+0.9°) 的等效安装修正（含 C 板/相机安装）；t_y 与俯仰轴横向偏移
+  # 强相关（URDF 偏移下约 +0.029m，±3cm 量级）。有效值，仍待 2/3/5m 卷尺与方向验收；
+  # 若重标 C 板安装（R_gimbal2imubody）或改相机安装需重标；记录见 data/calibration/extrinsic/README.md。
+  R_camera2gimbal: [0.02406164, 0.07874550, 0.99660433, -0.99959908, 0.01677663, 0.02280836, -0.01492361, -0.99675358, 0.07911760]
+  t_camera2gimbal: [0.100158, 0.028762, 0.085365]
+  # C 板 IMU 与云台正向安装，q_C 会在 Gimbal 内按 README 转成云台 ROS 系；
+  # 若改用达妙 IMU，需要重新标定这个安装矩阵。
+  R_gimbal2imubody: [1, 0, 0, 0, 1, 0, 0, 0, 1]
+
+detector:
+  suppress_reflections: true
+  threshold: 200             # 旧 16 ms/12 dB 下标定；改 5 ms/10 dB 后需在有靶时重新复核
+  max_angle_error: 45
+  min_lightbar_ratio: 1.5
+  max_lightbar_ratio: 20.0
+  min_lightbar_length: 8
+  min_lightbar_area: 0        # px^2，0=不启用；反光/装订环误检时可试 30~80
+  min_armor_ratio: 1.0
+  max_armor_ratio: 5.0
+  max_side_ratio: 1.5
+  max_rectangular_error: 25
+  big_armor_ratio: 4.0        # 2026-12-27 旋转靶车：白芯长度偏短使 small 的 ratio≈3.0；big 用 4.0 阈值；换曝光/阈值后重调
+
+solver:
+  lightbar_length: 0.056
+  small_armor_width: 0.135
+  big_armor_width: 0.230
+  refine_pnp: true
+  max_reprojection_error_px: 20.0
+  pose_variants: true       # small/big × IPPE 双解候选，供 11 维整车关联
+
+tracker:
+  battle_mode: 3v3
+  min_detect_count: 3
+  max_temp_lost_count: 15
+  association_radius: 1.0
+  accel_noise: 5.0
+  measurement_noise: 0.05
+  max_speed: 20.0
+  model: vehicle             # cv6 | vehicle；vehicle 当前仅 3v3 生效（回退改 cv6）
+  # ---- 整车 11 维模型（同济思路：旋转中心 + 相位/角速度 + 环半径/几何） ----
+  # 初值待旋转靶车实测标定；l/h 为第二组板相对第一组的半径差/高度差。
+  vehicle:
+    armor_num: 4
+    radius_prior: 0.18
+    radius_min: 0.06
+    radius_max: 0.45
+    secondary_radius_prior: 0.0
+    secondary_radius_max: 0.12
+    height_offset_prior: 0.0
+    height_offset_max: 0.10
+    center_accel_noise: 0.5
+    yaw_accel_noise: 0.5
+    radius_walk: 0.002
+    geometry_walk: 0.001
+    measurement_xy_noise: 0.05
+    measurement_z_noise: 0.05
+    measurement_yaw_noise_deg: 20.0
+    max_speed: 20.0
+    max_yaw_rate: 15.0
+    max_nis: 20.0
+    estimate_secondary_geometry: false
+    yaw_measurement_enabled: true
+    aim_plate_mode: tracked   # tracked | best_facing
+    max_association_dist: 0.45
+    max_plate_yaw_error_deg: 60.0
+    type_consistency: true
+    type_prior: small         # 当前靶车/3v3 步兵等按 small；重装/大板待分类器确认后调整
+    type_lock_hits: 5
+    allow_type_switch: false
+    lost_timeout_s: 0.65
+    new_track_exclusion_dist: 0.80  # 未匹配观测落在已有车辆附近时按离群丢弃，避免幽灵轨迹
+    max_observation_ratio: 3.40     # 跨板误配（前板+侧板）ratio 明显偏大；>3.4 直接丢弃（0=关闭；正式135板真实ratio约2.6-3.3）
+    recovery_max_reprojection_error_px: 2.50  # temp_lost 恢复只接受低重投影观测，防坏配对拖偏整车（<=0 关闭）
+
+aimer:
+  yaw_offset: 0.0
+  pitch_offset: 0.0
+  aim_delay: 0.02
+  temp_lost_lead: false     # temp_lost 期间不用陈旧速度外推；整车环验证后可考虑打开
+  max_lead_m: 0.8           # 预测点相对当前瞄准点的最大提前量（m）；<=0 不限制
+  auto_fire: false              # 绝不开火
+  first_tolerance: 3.0
+  second_tolerance: 2.0
+  judge_distance: 2.0
+  air_resistance_k: 0.016    # 1/s，线性阻力；Climber/RMCV 经验初值，必须实测标定；0=真空
+  air_temperature_c: 20.0          # degC，当前赛场温度（启动时读取）
+  air_pressure_kpa: 101.325        # kPa，当前赛场气压
+  air_reference_temperature_c: 20.0     # k_ref 标定时的参考温度
+  air_reference_pressure_kpa: 101.325   # k_ref 标定时的参考气压
+
+fire_controller:
+  enabled: true
+  keep_friction: true        # WDU 接管期间持续 AUTO_AIM 保摩擦轮（无目标也算）
+  min_on_ms: 250             # 最短 AUTO_FIRE 保持：下位机 10 发/s，覆盖 1 发 + 启动余量
+  release_tolerance_deg: 4.0 # 最短保持后的开火迟滞角误差
+  abort_tolerance_deg: 8.0   # 最短保持期内的紧急停火角误差
+
+gimbal:
+  mock: true                    # 采集配置只开相机；不驱动真实云台
+  protocol: seasky             # WDU-Y-Crane-Sentry 下位机；步兵/同济电控用 sp
+  port: /dev/serial/by-id/usb-YueLuEmbedded_Vision_Comm_port_305C35883034-if00
+  baud: 921600                 # VCP 下波特率不生效
+  angle_mode: relative         # WDU 下位机按相对增量消费 0x0001 yaw，必须 relative
+  heartbeat_after_ms: 60     # 主循环卡顿超过该时间后发安全保活帧（下位机看门狗约 100 ms）
+  heartbeat_interval_ms: 40  # 保活帧重复间隔；正常 40 fps 发送时不触发
+  link_timeout_ms: 500         # 超过该时间没有合法 0x0002 状态帧则回落 IDLE
+  mock_bullet_speed: 25.0
+
+imu:
+  name: seasky                 # 下位机 0x0002 姿态；dm=达妙 IMU；mock=模拟
+  # 以下串口配置仅 imu.name=dm 时使用；必须与下位机 gimbal.port 不同
+  port: /dev/ttyACM1
+  baud: 921600
+  mock_yaw_speed: 0.0
+
+debug:
+  show: false
+  log_level: info
+  max_frames: 0
+  log_interval: 1.0

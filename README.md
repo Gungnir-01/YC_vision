@@ -2,9 +2,11 @@
 
 RoboMaster 第一年视觉系统（步兵 + 哨兵共用一套代码）。
 
-本仓库按照工作区 `开发文档.md` 落地同济 SuperPower 四层架构，并完成 **Step 1 骨架 + 阶段一传统二值化视觉自瞄闭环**。默认使用 Mock 相机 / 串口 / IMU，无需硬件即可运行；真实 USB 相机、**海康 MV-CS016-10UC 工业相机**、串口和达妙/下位机 IMU 代码已接入，切换 yaml 即可。哨兵下位机 **WDU-Y-Crane-Sentry** 的 Seasky 串口与 C 板 EKF 姿态接口已接入（步兵仍用同济 SP 协议）；下位机 `b37f761` 已接入 `0x0001` 的 Pitch 与 `fire_mode`（摩擦轮/连发拨弹），上位机配套 `FireController`、链路心跳保活与 EKF/开火可视化。**实车开火尚未验证**，本文不宣称弹着/命中结果。
+本仓库按照工作区 `开发文档.md` 落地同济 SuperPower 四层架构，并完成 **Step 1 骨架 + 阶段一传统二值化视觉自瞄闭环**。默认使用 Mock 相机 / 串口 / IMU，无需硬件即可运行；真实 USB 相机、**海康 MV-CS016-10UC 工业相机**、串口和达妙/下位机 IMU 代码已接入，切换 yaml 即可。哨兵下位机 **WDU-Y-Crane-Sentry** 的 Seasky 串口与 C 板 EKF 姿态接口已接入（步兵仍用同济 SP 协议）；下位机已更新并烧录 **`c7756bb`**（`0x0001` 的 Pitch/`fire_mode`、Yaw 零位/拨盘方向重标、`friction_ready`、`VisionClearAim`、防卡弹反转），上位机配套 `FireController`、链路心跳保活与 EKF/开火可视化。**2026-12-31 哨兵实弹测试发生连续误开火事故**（上位机未发 `AUTO_FIRE`，下位机多次回手动、VRA 右区连发；见 [开火安全复盘](<docs/20261231开火安全复盘.md>)）：上位机已加默认闭锁与 `--tracking-only` 安全跟踪（`ctest` 11/11），旧 `b37f761` 安全补丁未合入 c7756bb。**2027-01-01 完成实弹精度定位与标定**：实测弹速约 **15.7 m/s**（摩擦轮 5000 rpm/Ø60 mm；下位机仍固定上报 30，上位机用 `bullet_speed_override`）、自制板 PnP 用 **128 mm**、静态靶标定 **pitch 上抬 1.5°/yaw 右修 1.5°** 后命中亮板中心，降速旋转靶（`vyaw≈0.2–1.2 rad/s`、`lead≈0.06–0.28 m`）命中亮板；**完整形态考核使用传统识别**。YOLO 分支因暗场（3 ms/10 dB 与训练域不匹配）、多板选板/航向抖动与 768 CPU 仅 ~25 fps，测试轮未发射，暂不用于考核。注意：bench tuned 配置仍用占位相机外参 + 人工偏置，迁移到 2026-12-31 标定的真实 `R/t` 后需重做静态标定；详见 [2027-01-01 实弹精度标定与考核配置](<docs/20270101_实弹精度标定与考核配置.md>)。
 
 > 文档索引：
+> - [2026-12-31 开火安全复盘](<docs/20261231开火安全复盘.md>)：哨兵实弹测试连续误开火的时间线/证据、根因、上位机修复、下位机补丁（未烧录）与硬性安全规则
+> - [2027-01-01 实弹精度标定与考核配置](<docs/20270101_实弹精度标定与考核配置.md>)：15.7 m/s 实测弹速、128 mm PnP、静态/旋转靶标定、传统识别考核参数、YOLO 分支结论与外参迁移注意
 > - [WDU 哨兵上下位机联调](<docs/WDU哨兵上下位机联调.md>)：Seasky 帧格式、模式/角度映射、Pitch/开火语义、SWB 控制权与安全边界、保活/心跳、bench 步骤
 > - [相机内参标定](<docs/相机内参标定.md>)：ChArUco 打印板、采图、标定、验收与写入 config 的完整流程
 > - [相机外参标定](<docs/相机外参标定.md>)：机械量 `t` + ChArUco 手眼标定 `R_camera2gimbal`/`t_camera2gimbal`、`R_gimbal2imubody` 与验收
@@ -18,7 +20,12 @@ RoboMaster 第一年视觉系统（步兵 + 哨兵共用一套代码）。
 > - [MVS SDK 安装指南](<docs/MVS_SDK安装指南.md>)：海康相机环境从零安装与排查
 > - [VM 相机开发环境](<docs/VM相机开发环境.md>)：暂时没有比赛上位机时，用 VMware Ubuntu 24.04 临时接相机采数据
 > - [YOLO 装甲板检测插件](<docs/YOLO插件训练与部署.md>)：MobileNetV3-Small + YOLOv8-OBB、训练/导出、OpenVINO 部署与低照度相机配置
+> - [装甲板数据集采集指南](<docs/装甲板数据集采集指南.md>)：复用内参标定浏览器窗口拍 PNG、当前曝光可用性、拍摄清单与 OBB 标注要求
 > - [公开数据预训练记录](<training/armor_obb/PRETRAIN_RMCV.md>)：rmcv/armor 的许可、四类映射、数据划分与预训练结果
+> - [2026-12-30 自采数据 Pilot](<training/armor_obb/OWN_PILOT_20261230.md>)：2 类 AABB→4 类 small、从公开预训练继续训练 40 epochs 的流程验证与限制
+> - [2026-12-30 灯条 OBB 与小装甲板 v2](<training/armor_obb/OWN_LIGHTBAR_20261230.md>)：整板 AABB 自动拟合灯条、9 列 OBB、从公开预训练继续训练与验证
+> - [2026-12-31 亮场视频自动续训 v3](<training/armor_obb/OWN_BRIGHT_20261231.md>)：3 ms 亮场录 30 s、自动抽帧/v2 预标注、v3 验证与局限
+> - [2026-12-31 亮场续训 v4](<training/armor_obb/OWN_BRIGHT_V4_20261231.md>)：b 训练、c 整段留出；v4 在独立 c 上帧检出率 97.0%
 
 ---
 
@@ -98,8 +105,8 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 |---|---|
 | `unit_test` | PASS（YAML/format/数学/四元数/EKF/真空+阻力弹道/CRC（含 WDU CRC8/CRC16-Modbus）/Transform/版本/配置） |
 | `yolo_obb_test` | PASS（letterbox、OBB 解码、类别无关 NMS、四角点顺序、类别映射） |
-| `wdu_sentry_link_test` | PASS（固定基准帧编解码/流解析/模式映射/姿态转换与插值/伪终端收发与断链超时；flags 矩阵 `0x0000/0x0002/0x0006/0x0009`、`keep_friction`、伪终端心跳保活） |
-| `fire_controller_test` | PASS（WDU 开火门控：保摩擦轮、最短保持 250 ms、4°/8° 迟滞、temp_lost/换目标硬停、SP 透传） |
+| `wdu_sentry_link_test` | PASS（固定基准帧编解码/流解析/模式映射/姿态转换与插值/伪终端收发与断链超时；flags 矩阵 `0x0000/0x0002/0x0006/0x0009`、`keep_friction`、伪终端心跳保活；安全跟踪 `0x0004` 由 `fire_controller_test` 覆盖） |
+| `fire_controller_test` | PASS（WDU 开火门控：默认闭锁/显式 `--allow-fire`、`--tracking-only` 仅 NO_FIRE(0x0004)、保摩擦轮、最短保持 250 ms、4°/8° 迟滞、temp_lost/换目标硬停、SP 透传） |
 | `aim_debug_test` | PASS（EKF 提前量/限幅、弹道采样、协方差、Projection、AimDebug 各状态路径） |
 | `aim_view_overlay_test` | PASS（1440×1080 右列 EKF/AIM/TOP/SIDE/开火面板与图面叠加、800×600 降级；输出 `/tmp/aim_view_overlay_*.jpg`） |
 | `pipeline_test` 120 帧 | 检出率 100%，重投影 0.104 px，PnP 相对距离误差 0.36%，第 2 帧锁定，fire 正常触发（目标靠近中心时） |
@@ -107,7 +114,7 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 | `sentry_mock` 300 帧 | PASS |
 | 同济 `demo.avi` 200 帧 | 检出率 92.5%，约 200 fps，平均重投影 3.17 px，平均距离 1.21 m |
 
-> `ctest` 当前 **11/11** 通过（2026-12-28）；以上是合成图/离线视频/协议与渲染基线，
+> `ctest` 当前 **11/11** 通过（2026-12-31，含开火安全闸/安全跟踪回归）；以上是合成图/离线视频/协议与渲染基线，
 > **不代表实车精度、开火或命中率**。实车验证方法与当前状态见 [WDU 联调 §8](<docs/WDU哨兵上下位机联调.md>)。
 
 ---
@@ -160,6 +167,8 @@ docs/                  相机内参标定 / 相机外参标定 / 打磨 SOP / �
 tests/                 unit_test / solver_pose_test / pipeline_test / camera_rotate_180_test / wdu_sentry_link_test / fire_controller_test / aim_debug_test / aim_view_overlay_test / detector_video_test / yolo_obb_test / auto_aim_offline_test / camera_record_test / camera_snapshot_test / visualize_video
 scripts/check_env.sh   环境检查
 scripts/gimbal_track_test.sh  哨兵浏览器预览/轴检查/实车跟踪与开火 bench 包装（依赖外部 yc_live_bench）
+scripts/capture_dataset.sh    复用内参标定浏览器窗口的 YOLO 数据集采集启动器（无损 PNG、保存/撤销/结束）
+scripts/record_dataset_video.sh 连续视频数据集录制启动器（40 fps/16 ms，录完自动抽帧/预标注/续训）
 .vscode/               VS Code C/C++ IntelliSense 配置
 .clangd                clangd 编译数据库配置
 ```
@@ -232,15 +241,15 @@ scripts/gimbal_track_test.sh  哨兵浏览器预览/轴检查/实车跟踪与开
 
 `gimbal.protocol: seasky` 对接 `E:\rm\WDU-Y-Crane-Sentry` 的 USB VCP，帧格式是小端 Seasky：`0xA5 + data_length + CRC8`，数据段 `cmd_id + flags + float[]`，末尾 `CRC16`。**帧头 CRC8 是 SHT75（poly 0x31），整包 CRC16 是 Modbus（poly 0xA001），不是上面 SP 的 CCITT CRC16**。
 
-- 上位机 → 下位机 `0x0001`（18 B）：`flags` 的 `bits[1:0]=fire_mode`、`bits[3:2]=target_state`、`bits[15:8]=target_type(0)`；数据是 `pitch`（先）和 `yaw`（后）两个 float（度，相对增量）。上位机映射：`control&fire → 0x0009`（`AUTO_FIRE+READY`）、`control&!fire → 0x0006`（`AUTO_AIM+CONVERGING`）、`!control&keep_friction → 0x0002`（`AUTO_AIM+NO_TARGET` 保活）、其余 `0x0000`。
-- **下位机 `b37f761` 执行语义**：`target_state != NO_TARGET` 时更新云台目标角（yaw 增量叠加到 `YawTotalAngle`；Pitch 也已执行，但下位机把 `+Δpitch` 当抬头，与上位机“下正”相反，见下）；`target_state=NO_TARGET` 只冻结云台目标、不切手动。`fire_mode` **独立于 `target_state`** 控制发射：`AUTO_FIRE(1)` → 摩擦轮 ON + 连发拨弹 10 发/s；`AUTO_AIM(2)` → 摩擦轮 ON + 拨弹停；`NO_FIRE(0)` → 摩擦轮软停 + 拨弹停。`0x0001` 只能连发/停，**单发 `LOAD_1_BULLET` 不可达**；下位机无弹量/热量/摩擦轮/拨弹/发数反馈。
+- 上位机 → 下位机 `0x0001`（18 B）：`flags` 的 `bits[1:0]=fire_mode`、`bits[3:2]=target_state`、`bits[15:8]=target_type(0)`；数据是 `pitch`（先）和 `yaw`（后）两个 float（度，相对增量）。上位机映射：`control&fire → 0x0009`（`AUTO_FIRE+READY`，仅 `--allow-fire` 且配置 `auto_fire=true`）、`control&safe_no_fire → 0x0004`（`NO_FIRE+CONVERGING`，仅 `--tracking-only` 安全跟踪：云台跟踪、摩擦轮 OFF、拨弹停）、`control&!fire → 0x0006`（`AUTO_AIM+CONVERGING`）、`!control&keep_friction → 0x0002`（`AUTO_AIM+NO_TARGET` 保活）、其余 `0x0000`。注意：普通跟踪（`auto_fire=false` 且未 `--tracking-only`）仍发 `0x0006`（摩擦轮 ON、拨弹停）；要摩擦轮也停必须 `--tracking-only`。
+- **下位机 `b37f761` 执行语义**：`target_state != NO_TARGET` 时更新云台目标角（yaw 增量叠加到 `YawTotalAngle`；Pitch 也已执行，但下位机把 `+Δpitch` 当抬头，与上位机“下正”相反，见下）；`target_state=NO_TARGET` 只冻结云台目标、不切手动。`fire_mode` **独立于 `target_state`** 控制发射：`AUTO_FIRE(1)` → 摩擦轮 ON + 连发拨弹 10 发/s；`AUTO_AIM(2)` → 摩擦轮 ON + 拨弹停；`NO_FIRE(0)` → 摩擦轮软停 + 拨弹停。`0x0001` 只能连发/停，**单发 `LOAD_1_BULLET` 不可达**；下位机无弹量/热量/摩擦轮/拨弹/发数反馈。**手动分支（READY + SWB 上拨）不执行 `0x0001`，VRA 右区直接设 `LOAD_BURSTFIRE`、SWD 控制摩擦轮；`b37f761` 无 SWB 去抖/手动 VRA 连发锁存/`READY_TO_FIRE` 门控，SWB 上拨也不清 `fire_mode`**（保护补丁见 [复盘](<docs/20261231开火安全复盘.md>)，未烧录）。
 - **Pitch 符号**：下位机 `ROS_GIMBAL_PITCH_DELTA_SIGN=+1` 与上位机下正相反；2026-12-25 台架用 `preview_serial --invert-pitch`（脚本 `--pitch-sign invert`）取反后验证了 Pitch 响应/闭环。`sentry_main` 未取反，直接驱动下位机前需把下位机符号改为 `-1` 或先对齐（[WDU 联调 §4/§7](<docs/WDU哨兵上下位机联调.md>)）。
-- **保活/心跳**：接管且 `fire_controller.keep_friction=true` 时，无目标/未控制帧发 `0x0002`（保摩擦轮、停拨弹、冻结云台）；`Gimbal` 在接管期间主循环 >60 ms 未发帧时每 40 ms 重发 `0x0002`（只读预览/未接管不启用），避免下位机约 100 ms 看门狗掉线。`IDLE` 发 `0x0000`，摩擦轮软停。注意 `aimer.auto_fire=false` 仍会在接管时保摩擦轮（AUTO_AIM），只是不拨弹。
+- **保活/心跳**：接管且 `fire_controller.keep_friction=true`（未用 `--tracking-only`）时，无目标/未控制帧发 `0x0002`（保摩擦轮、停拨弹、冻结云台）；`Gimbal` 在 AUTO_AIM 且真正发送时主循环 >60 ms 未发帧，每 40 ms 重发 `0x0002`，避免下位机约 100 ms 看门狗掉线。`--tracking-only` 时 `keep_friction=false`、发 `0x0004`（NO_FIRE，摩擦轮 OFF/拨弹停）、不启心跳。`sentry_main`/`preview_serial` 在 IDLE/手动下不发送任何 `0x0001`、不启心跳。注意 `aimer.auto_fire=false` 的普通 AUTO_AIM 仍会保摩擦轮，只是不拨弹——无弹跟踪必须 `--tracking-only`。
 - 下位机 → 上位机 `0x0002`（34 B）+ `0x0004`（14 B）连发，200 Hz：flags 用于连接状态，`bit[4]=ros_ctrl_active`（SWA 使能且 SWB 下拨接管）、`bits[3:2]=work_mode`、`bits[15:8]=bullet_speed`；`ros_ctrl_active=0` 时一律 `IDLE`，为 1 时 `work_mode` 0/1/2 映射为 `AUTO_AIM`/`SMALL_BUFF`/`BIG_BUFF`（下位机编号与上位机不同，不能强转）。
-- 控制权在下位机：SWA 是急停，SWB 下拨且 SWA 使能后下位机才上报接管；上位机没有“请求进入自瞄”的独立命令。无目标时（`keep_friction=true`）上位机发 `0x0002`，下位机保持摩擦轮 ON、拨弹停、云台停在最后目标，**不会自动切回手动**（SWA/SWB 上拨或断链才退出）。
+- 控制权在下位机：SWA 是急停，SWB 下拨且 SWA 使能后下位机才上报接管；上位机没有“请求进入自瞄”的独立命令。无目标时（`keep_friction=true`）上位机发 `0x0002`，下位机保持摩擦轮 ON、拨弹停、云台停在最后目标，**不会自动切回手动**（SWA/SWB 上拨或断链才退出）。**但 SWB 信号抖动/接触不良会让下位机在 READY 下回到 `mode=0` 手动，此时 VRA 右区可直接连发，与上位机发什么无关**——2026-12-31 事故即此路径；**SWB 不是停火开关，SWA 才是急停**。
 - 下位机 `0x0002` 的 C 板 EKF 姿态（yaw/pitch/roll，200 Hz）可由 `imu.name: seasky` 直接作为哨兵 IMU，省去达妙 IMU 和一路串口。下位机 README 规定 C 板 RFU（+X 右 / +Y 前 / +Z 上），重建 `q_C = Rz(yaw) * Ry(roll) * Rx(pitch)` 后，Gimbal 内部按 `q_ros = Rz(-π/2) * q_C * Rz(+π/2)` 转成上位机云台 ROS 系（+X 前 / +Y 左 / +Z 上），并按帧到达时间 slerp 插值。C 板与云台正向安装，因此 `R_gimbal2imubody` 用单位阵；改用达妙 IMU 时需重新标定该矩阵。
 - 超过 `gimbal.link_timeout_ms`（默认 500 ms）没有合法 `0x0002`，上位机把模式回落为 `IDLE`；下位机自身约 100 ms 无 `0x0001` 即离线关摩擦轮/拨弹，接管期间由上述心跳兜底。
-- 完整字节表、模式映射、开火门控、安全边界与 bench 步骤见 [WDU 哨兵上下位机联调](<docs/WDU哨兵上下位机联调.md>)。**下位机 `b37f761` 的开火/保活接线尚未实车验证**（无 SWA/SWB 接管、空弹 dry-run、实弹记录）。
+- 完整字节表、模式映射、开火门控、安全边界与 bench 步骤见 [WDU 哨兵上下位机联调](<docs/WDU哨兵上下位机联调.md>)。**2026-12-31 实弹测试发生连续误开火**（见 [复盘](<docs/20261231开火安全复盘.md>)）：上位机未发 `AUTO_FIRE`，下位机多次回到 READY+`mode=0` 手动，VRA 右区直接连发；实车固件仍为无保护的 `b37f761`，下位机补丁未编译/未烧录，**尚未完成受控实弹/保活验证**。
 
 ---
 
@@ -251,19 +260,19 @@ scripts/gimbal_track_test.sh  哨兵浏览器预览/轴检查/实车跟踪与开
 | 分组 | 关键项 |
 |---|---|
 | `enemy_color` | `blue` / `red`，Tracker 只跟踪敌方颜色 |
-| `camera` | `name: mock|usb|hikrobot|mindvision`、`rotate_180`（相机倒置安装；见「相机倒置安装」）、`usb.*`、`hikrobot.*`、`mock.*`；低照度实测见 `sentry_hik_yolo.yaml` 的 40 fps / 16 ms / 12 dB |
+| `camera` | `name: mock|usb|hikrobot|mindvision`、`rotate_180`（相机倒置安装；见「相机倒置安装」）、`usb.*`、`hikrobot.*`、`mock.*`；当前实车强光配置见 `sentry_hik_yolo.yaml`（40 fps / 5 ms / 10 dB）；室内数据集采集见 `sentry_dataset_capture.yaml`（40 fps / 16 ms / 12 dB） |
 | `transform` | 相机内参、畸变（`rotate_180=true` 时对应旋转后的正立画面）、`R_camera2gimbal`、`t_camera2gimbal`、`R_gimbal2imubody` |
 | `detector` | `backend: traditional|yolo`；traditional 使用二值化阈值、灯条/装甲板几何阈值、大小板比例阈值（`big_armor_ratio`）、灯条级反光抑制（`suppress_reflections` 与 `reflection_*`）；yolo 使用 `detector.yolo.*`（模型、输入尺寸、类别、阈值、NMS、线程） |
 | `solver` | 灯条长度、大小板宽度、`refine_pnp`、`max_reprojection_error_px`、`pose_variants`（small/big × IPPE 双解候选，供整车关联） |
 | `tracker` | 敌方颜色、`min_detect_count`、`max_temp_lost_count`、关联半径、`association_max_margin`、EKF 噪声、`battle_mode`（1v1/3v3）、`model: cv6|vehicle`；3v3 可用 `target_priority.{infantry,sentry,heavy}` 配置 `ArmorName` 到兵种优先级的映射；`vehicle.*` 为 11 维整车模型参数（`armor_num`、环半径先验/范围、关联门限、`type_prior`、`max_nis`、`lost_timeout_s`、`new_track_exclusion_dist`、`max_observation_ratio`、`recovery_max_reprojection_error_px` 等） |
-| `aimer` | yaw/pitch 偏移、`aim_delay`、`auto_fire`（步兵/`sentry.yaml` 为 true；`sentry_hik*.yaml`/`sentry_test.yaml` 当前 false）、容差、`temp_lost_lead`（默认 false）、`max_lead_m`、`air_resistance_k`、`air_temperature_c`、`air_pressure_kpa`、参考温压 |
-| `fire_controller` | 仅 WDU Seasky 生效（SP 透传）：`enabled`、`keep_friction`（接管期间保摩擦轮）、`min_on_ms`（默认 250）、`release_tolerance_deg`（4）、`abort_tolerance_deg`（8） |
+| `aimer` | yaw/pitch 偏移、`aim_delay`、`auto_fire`（步兵/`sentry.yaml` 为 true；`sentry_hik*.yaml`/`sentry_test.yaml` 当前 false；WDU 实弹还需 CLI `--allow-fire`，默认闭锁）、容差、`temp_lost_lead`（默认 false）、`max_lead_m`、`air_resistance_k`、`air_temperature_c`、`air_pressure_kpa`、参考温压 |
+| `fire_controller` | 仅 WDU Seasky 生效（SP 透传）：`enabled`、`keep_friction`（接管期间保摩擦轮）、`min_on_ms`（默认 250）、`release_tolerance_deg`（4）、`abort_tolerance_deg`（8）；实弹需 `--allow-fire` 且 `aimer.auto_fire=true`（默认闭锁，reason `FIRE_NOT_ARMED`）；`--tracking-only` 仅发 NO_FIRE(0x0004) |
 | `gimbal` | `mock`、`protocol: sp|seasky`、串口、波特率、`angle_mode`、`link_timeout_ms`、`heartbeat_after_ms`/`heartbeat_interval_ms`（Seasky 主循环卡顿保活，默认 60/40 ms）、Mock 弹速 |
 | `imu` | `name: seasky|dm|mock`（哨兵默认 seasky）、达妙串口、波特率、Mock 旋转速度 |
 | `runtime` | 可选；`opencv_threads` 限制 OpenCV 线程数，避免和 OpenVINO 推理抢核 |
 | `debug` | `show`、`log_level`、`max_frames`、`log_interval` |
 
-> **WDU 开火门控与保活（2026-12-28）**：`fire_controller.*` 只对 `gimbal.protocol: seasky` 生效：接管期间保摩擦轮（无目标发 `0x0002`，有目标未开火发 `0x0006`），仅在目标本帧更新、弹道可解且进入 Aimer 容差时发 `0x0009`（AUTO_FIRE）；启动后至少保持 `min_on_ms=250 ms`（约 2~3 发），保持期允许误差 ≤`abort_tolerance_deg=8°`，之后按 `release_tolerance_deg=4°` 迟滞；temp_lost/无解/无目标/丢控制/换目标/退出 AUTO_AIM 立即硬停。`sentry_main` 在 `keep_friction` 为真时启用 `Gimbal` 心跳：主循环卡顿 >`heartbeat_after_ms=60` 时每 `heartbeat_interval_ms=40` 发 `0x0002` 安全帧。下位机 `b37f761` 无弹量/热量/摩擦轮/拨弹/发数反馈，开火为开环；**实车开火/保活尚未验证**，bench 与安全步骤见 [WDU 联调 §8.1](<docs/WDU哨兵上下位机联调.md>)。
+> **WDU 开火门控与保活（2026-12-28；2026-12-31 安全加固）**：`fire_controller.*` 只对 `gimbal.protocol: seasky` 生效：接管期间保摩擦轮（无目标发 `0x0002`，有目标未开火发 `0x0006`），仅在目标本帧更新、弹道可解、进入 Aimer 容差，且显式 `--allow-fire` 与配置 `auto_fire=true` 均满足时发 `0x0009`（AUTO_FIRE）；启动后至少保持 `min_on_ms=250 ms`（约 2~3 发），保持期允许误差 ≤`abort_tolerance_deg=8°`，之后按 `release_tolerance_deg=4°` 迟滞；temp_lost/无解/无目标/丢控制/换目标/退出 AUTO_AIM 立即硬停。`FireController` 默认 `allow_live_fire=false`（reason `FIRE_NOT_ARMED`）；`--tracking-only` 强制 `NO_FIRE+CONVERGING`（`0x0004`，摩擦轮 OFF、拨弹停、云台仍跟踪），绝不发 AUTO_AIM/AUTO_FIRE。`sentry_main` 仅在 AUTO_AIM 且 `keep_friction()` 为真时启用心跳（`--tracking-only`/IDLE/手动关闭），IDLE/手动不发 TX；`preview_serial` 仅在 AUTO_AIM 发送，离开 AUTO_AIM 时立即停发并锁存关闭（需删/重建发送标志）；`scripts/gimbal_track_test.sh track` 默认 `--tracking-only`，检测到离开 AUTO_AIM 即撤防退出；长时 watcher 改用 `/home/saobing/yc_live_bench/watch_long_track_safe.sh`（旧 `watch_long_track_nofire.sh` 禁用）。下位机 `b37f761` 无弹量/热量/摩擦轮/拨弹/发数反馈，开火为开环，且不含下位机保护补丁（SWB 30 ms 去抖、手动 VRA 右区需先回左区、AUTO_FIRE 仅 READY；补丁未编译/未烧录）；**2026-12-31 实弹事故与硬性安全规则见 [复盘](<docs/20261231开火安全复盘.md>)，bench 步骤见 [WDU 联调 §8.1](<docs/WDU哨兵上下位机联调.md>)。**
 >
 > **3v3 多目标**：`tracker.battle_mode: 3v3`（哨兵配置）启用多轨迹跟踪与优先级选目标：步兵 > 哨兵 > 重装；优先级用 `tracker.target_priority.{infantry,sentry,heavy}` 配置 `ArmorName` 映射（当前代码默认 `infantry=[two,three,four,five]`、`sentry=[sentry]`、`heavy=[one]`，待赛项确认后按实际号数/图标调整）。同优先级保持当前锁定（滞回），仅当前目标丢失或更高优先级目标确认后切换；`1v1`（步兵）仍走原单目标逻辑。调试窗口在 3v3 下用蓝框显示其余被跟踪目标（`TRACK #id`），绿框仍为选中目标，HUD 显示 `tracks` 与选中目标编号/兵种；日志新增 `tracks`/`selected`。
 >
@@ -279,8 +288,8 @@ scripts/gimbal_track_test.sh  哨兵浏览器预览/轴检查/实车跟踪与开
 - 配置模板：`configs/sentry_hik_yolo.yaml`。`detector.yolo.model` 默认指向 `models/armor_obb_mnv3s_768/armor_obb.xml`；**仓库不包含训练好的权重**，必须先在训练机上用真实标注数据训练并导出，详见 [YOLO 装甲板检测插件](<docs/YOLO插件训练与部署.md>) 和 [training/armor_obb/README.md](<training/armor_obb/README.md>)。自采数据备齐前，可先用公开 `rmcv/armor` 训练 Bootstrap 权重（来源/许可/统计见 [PRETRAIN_RMCV.md](<training/armor_obb/PRETRAIN_RMCV.md>)），之后再用本队数据微调；公开数据的指标和权重不能作为实车验收依据。2026-12-27 已训练出第一版权重，放在 `models/pretrain_rmcv_768/`，试验配置为 `configs/sentry_hik_yolo_pretrain.yaml`（明确标注 BOOTSTRAP；正式配置仍是 `sentry_hik_yolo.yaml`）。
 - 训练/转换只在另一台有 NVIDIA GPU 的机器上进行；NUC 只负责 OpenVINO 推理。使用时需要以 `-DYC_WITH_OPENVINO=ON` 重新配置（见第 1 节）。
 - 当前 NUC 实测（OpenVINO FP32，随机权重只验证计算量）：960×960 输入 4 线程约 57 ms（约 17 fps），768×768 约 38 ms（约 25 fps）。因此配置默认采用 **768×768 输入 + 4 线程**；训练可先在 960 输入上做，导出时用 `--imgsz 768`，或者在训练时就选 768。2026-12-27 用公开预训练权重（`models/pretrain_rmcv_768/armor_obb_openvino.xml`，768/4 线程）在 NUC 上跑 qdu 测试视频：C++ `detect()` p50≈35.7 ms、p95≈40.3 ms，26.5 fps；**仍只是公开数据 Bootstrap，不是本队相机验收**。
-- 相机实测（2026-12-27，暗实验室、无靶）：60 fps/8 ms/12 dB → 60 fps/12 ms/12 dB → **40 fps/16 ms/12 dB** → 30 fps/20 ms/12 dB，画面均值约为 27 → 40 → **55** → 68/255；相机增益写 18/24 dB 会被钳位在 12 dB。当前采用 **40 fps + 16 ms + 12 dB**（均值约 55，p99≈181，几乎无过曝），自动曝光/白平衡仍关闭。若目标运动拖影不可接受，可退回 60 fps/12 ms；若仍嫌暗且可接受更大拖影，可改 30 fps/20 ms。换场地后必须重新确认并重新采数据。
-- 当前真实预览配置 `configs/sentry_test.yaml` 也已同步为同样的相机参数；其传统检测阈值从 20 初调到 200（新曝光下无靶测试未误检，有靶后仍需复核）。
+- 当前曝光分两档：**实车强光** `configs/sentry_hik_yolo.yaml` / `sentry_test.yaml` 为 40 fps / 5 ms / 10 dB（2026-12-29 起）；**当前室内数据集采集** `configs/sentry_dataset_capture.yaml` 为 40 fps / 16 ms / 12 dB。2026-12-30 当前室内实测：5 ms/10 dB 均值 **8.1/255**（只剩灯条，不适合做主训练集），16 ms/12 dB 均值 **31.4/255**（p99=89，可用，仍 40 fps），30 ms/30 fps 均值 60.3。相机增益写入 18/24 dB 会被钳位到 12 dB。训练/验证和最终部署必须使用同一曝光域；到强光场地要重新确认并采强光样本，详见 [装甲板数据集采集指南](<docs/装甲板数据集采集指南.md>)。
+- 当前室内拍数据集推荐复用内参标定的浏览器窗口：`./scripts/capture_dataset.sh --name <session>`（同一网页实时预览，空格/S 保存无损 PNG，U 撤销，Q 结束）；强光场地用 `--config configs/sentry_test.yaml`。`camera_snapshot_test` 保存 PNG，无 HUD、`rotate_180` 已应用。
 - 模板默认 `gimbal.mock: true`、`aimer.auto_fire: false`，只用于无开火验证。实车上电时复制你的真实云台串口配置，并继续保持 `auto_fire: false`，直到通过文档里的延迟/漏检/测距验收。
 - 本阶段 YOLO 只输出“红/蓝 × 大/小板”四类，不输出兵种/号码；`Armor::name` 仍为 `not_armor`。启动时如果模型缺失/形状不匹配/类别数不符，会直接报错，不会静默切回传统后端。
 
@@ -288,9 +297,9 @@ scripts/gimbal_track_test.sh  哨兵浏览器预览/轴检查/实车跟踪与开
 
 1. **USB 相机**：`camera.name: usb`，确认 `camera.usb.device`、分辨率、fps；比赛必须锁曝光/增益（`auto_exposure: false`）。
 2. **海康工业相机**：步兵用 `configs/infantry_hik.yaml`，哨兵用 `configs/sentry_hik.yaml`；相机直连比赛上位机（NUC 原生 Ubuntu），开发机 WSL 只用离线视频/Mock 验证。详见下面「海康 MV-CS016-10UC」一节。
-3. **串口**：`gimbal.mock: false`，填 `gimbal.port` 和 `baud`；确认当前用户在 `dialout`/`video` 组。步兵用 `protocol: sp` / `angle_mode: relative`；WDU 哨兵用 `protocol: seasky` / `angle_mode: relative`，端口通常为下位机 USB VCP `/dev/ttyACM*`，建议用 `/dev/serial/by-id` 或 udev 固定。WDU `b37f761` 已接入 Yaw/Pitch 与 `fire_mode`：Pitch 有符号约定差异（预览/脚本默认取反，`sentry_main` 直连前需对齐），开火/保活在接管时生效但**尚未实车验证**；上电顺序、SWB 接管、开火安全与 bench 步骤见 [WDU 联调文档](<docs/WDU哨兵上下位机联调.md>)。
+3. **串口**：`gimbal.mock: false`，填 `gimbal.port` 和 `baud`；确认当前用户在 `dialout`/`video` 组。步兵用 `protocol: sp` / `angle_mode: relative`；WDU 哨兵用 `protocol: seasky` / `angle_mode: relative`，端口通常为下位机 USB VCP `/dev/ttyACM*`，建议用 `/dev/serial/by-id` 或 udev 固定。WDU `b37f761` 已接入 Yaw/Pitch 与 `fire_mode`：Pitch 有符号约定差异（预览/脚本默认取反，`sentry_main` 直连前需对齐）；**2026-12-31 实弹测试发生连续误开火事故**（见 [复盘](<docs/20261231开火安全复盘.md>)），实车固件仍为无保护的 `b37f761`（下位机补丁未烧录）；上电顺序、SWB/SBUS 稳定性检查、开火安全与 bench 步骤见 [WDU 联调文档](<docs/WDU哨兵上下位机联调.md>)。
 4. **哨兵 IMU**：默认 `imu.name: seasky`，直接使用下位机 `0x0002` 的 C 板 EKF 姿态（200 Hz，到达时间插值），不需要额外 IMU 串口；C 板与云台正向安装时 `R_gimbal2imubody` 为单位阵。若要改用达妙 IMU：设 `imu.name: dm`，填 `imu.port`/`baud` 与 `R_gimbal2imubody`，并确保 `imu.port` 不与下位机 `gimbal.port` 冲突。
-5. **标定**：内参/畸变已在新相机 DB3862068 上重标（见「相机倒置安装」与 [相机内参标定](<docs/相机内参标定.md>)）；但 `R_camera2gimbal`、`t_camera2gimbal` 仍是占位值，必须用标定板/手眼或工装量准，否则 PnP 换到云台/世界系后仍有系统偏差。步骤、姿态采集、写入与验收见 [相机外参标定](<docs/相机外参标定.md>)。
+5. **标定**：内参/畸变已在新相机 DB3862068 上重标（见「相机倒置安装」与 [相机内参标定](<docs/相机内参标定.md>)）；相机→云台外参已于 2026-12-31 做首轮实车标定（固定 ChArUco + 混合俯仰/偏航 9 姿态，有效 R/t 已写入哨兵配置；仍存在 pitch 轴偏移/IMU 安装耦合等约 cm 级不确定性，**待 2/3/5m 卷尺与左右/上下方向验收**，见 [相机外参标定](<docs/相机外参标定.md>) 第 8 节）。
 6. **迈德威视**：当前工厂会给出明确错误；需要装 SDK 后按同样接口实现。
 
 ### 开发机 vs 上位机：MVS SDK 装哪里？
@@ -318,7 +327,7 @@ scripts/gimbal_track_test.sh  哨兵浏览器预览/轴检查/实车跟踪与开
 - 相机：MV-CS016-10UC，Sony IMX273，1/2.9"，3.45 µm 像元，**1440×1080**，全局快门，彩色 BayerRG8；全分辨率最高约 249 fps（实际受 USB3/曝光/带宽影响）。
 - 镜头：MVL-HF0628M-6MPE，6 mm 定焦；水平视场约 **45.0°**，垂直约 **34.6°**；手动光圈/对焦必须锁死。
 - 本仓库默认 `fps: 120`、`exposure_us: 2000`、`gain_db: 0`、`pixel_format: BayerRG8`，避免 BGR8 占用过多 USB3 带宽。
-- `transform.camera_matrix` 给的 `fx=fy≈1739.13`（6 mm / 3.45 µm）只是初始估计，**必须用标定板重标**；`R_camera2gimbal`/`t_camera2gimbal` 也是占位值。`R_gimbal2imubody` 在下位机 C 板与云台正向安装时为单位阵；若换达妙 IMU 或改变安装方向，必须重新标定。
+- `transform.camera_matrix` 给的 `fx=fy≈1739.13`（6 mm / 3.45 µm）只是初始估计，**必须用标定板重标**（当前 DB3862068 已用 2026-12-27 实测值，RMS 0.2982 px）；`R_camera2gimbal`/`t_camera2gimbal` 为 2026-12-31 实车标定有效值（`t≈[0.100,0.029,0.085] m`，相对 pitch 轴；有效 R 相对理想轴线约 +4.5° 俯仰修正），仍待 2/3/5m 验收。`R_gimbal2imubody` 在下位机 C 板与云台正向安装时为单位阵；若换达妙 IMU 或改变安装方向，必须重新标定。
 
 **安装 MVS SDK（Linux）**：
 
@@ -349,7 +358,7 @@ export LD_LIBRARY_PATH=/opt/MVS/lib/64:$LD_LIBRARY_PATH
 
 - **实机状态**：比赛上位机（NUC 原生 Ubuntu）已就绪，MV-CS016-10UC 直连；相机能力参考见上文「开发机 vs 上位机」，正式帧率/延迟以上位机直连实测为准。
 - 实车配置统一用 `configs/infantry_hik.yaml` / `configs/sentry_hik.yaml`（相机名 `hikrobot`）；开发机 WSL 不接相机，用离线视频/Mock 验证。
-- **实车追踪/开火 bench**：复制 `configs/sentry_hik.yaml` 为本地测试副本（如 `configs/sentry_test.yaml`，不要提交），在副本中设 `gimbal.mock: false`、`gimbal.port`、`imu.name: seasky`、`aimer.auto_fire: false`；低照度等场地特定参数也只在副本里调。相机与下位机均直连比赛上位机；`sentry_main` 直连前需先对齐 Pitch 符号（`sentry_main` 未取反），更推荐先用 `scripts/gimbal_track_test.sh` 做只读预览/轴检查/跟踪与开火 bench。注意不要直接运行未改过的 `configs/sentry_hik.yaml` 做实车测试：其 `gimbal.mock: true` 不会打开串口，虽然 `aimer.auto_fire` 已为 `false`。步骤、实测经验与待执行的空弹/实弹流程见 [WDU 联调第 8 节](<docs/WDU哨兵上下位机联调.md>)。
+- **实车追踪/开火 bench**：复制 `configs/sentry_hik.yaml` 为本地测试副本（如 `configs/sentry_test.yaml`，不要提交），在副本中设 `gimbal.mock: false`、`gimbal.port`、`imu.name: seasky`、`aimer.auto_fire: false`；低照度等场地特定参数也只在副本里调。相机与下位机均直连比赛上位机；`sentry_main` 直连前需先对齐 Pitch 符号（`sentry_main` 未取反），更推荐先用 `scripts/gimbal_track_test.sh` 做只读预览/轴检查/安全跟踪与开火 bench；其 `track` 默认 `--tracking-only`（仅 NO_FIRE），实弹才加 `--allow-fire`。**任何跟踪/保活/AUTO_AIM 测试都不得在供弹管/弹匣留弹**；2026-12-31 实弹事故与实弹前置门见 [复盘](<docs/20261231开火安全复盘.md>)。注意不要直接运行未改过的 `configs/sentry_hik.yaml` 做实车测试：其 `gimbal.mock: true` 不会打开串口，虽然 `aimer.auto_fire` 已为 `false`。步骤、实测经验与待执行的空弹/实弹流程见 [WDU 联调第 8 节](<docs/WDU哨兵上下位机联调.md>)。
 - 用 `./scripts/check_env.sh` 看是否检测到 MVS SDK/海康 USB 设备。
 - 若 `MV_CC_OpenDevice` 失败，先关闭 MVS 客户端，检查相机是否被其他进程占用；必要时重新插拔相机、换 USB3 口或检查供电。
 
@@ -391,6 +400,7 @@ camera:
 
 - `camera_snapshot_test` 保存的是旋转后的正立 PNG，与 `transform` 内参口径一致；`calibrate_camera.py` 的结果可直接粘贴进配置，不需要换算。
 - 无显示器 / SSH / VS Code 远程时，可用浏览器采图页：`camera_snapshot_test ... --control-dir <dir>` 配合 `python3 tools/calibration/calibration_ui.py --control-dir <dir> --images-dir <图片目录> --port 8765`，页面提供实时画面与保存/撤销/结束按钮（详见 [docs/相机内参标定.md](docs/相机内参标定.md) 3.1.1）。
+- 拍 YOLO 数据集时复用同一窗口：`./scripts/capture_dataset.sh --name <session>`（内部给 UI 加 `--mode dataset`，默认 16 ms/12 dB 室内采集配置）；注意当前 5 ms 强光配置在室内太暗、自制 128 mm 靶不能替代正式板、训练曝光必须匹配部署，完整清单见 [装甲板数据集采集指南](<docs/装甲板数据集采集指南.md>)。
 - 若标定图是相机直接保存的**原始倒置** PNG（例如 MVS 客户端未做翻转），运行 `calibrate_camera.py` 时加 `--input-inverted`，脚本会把输出换算成正立画面口径。
 - `camera_record_test` 录下的是已翻转的正立视频，适合直接作为 YOLO/传统视觉数据；离线回放时用同一份配置，**不要**再加 `--rotate-180`。
 - 回放相机直接录的原始倒置视频时，`detector_video_test` / `auto_aim_offline_test` / `visualize_video` 加 `--rotate-180` 把帧翻回正立（此时配置内参也应是正立画面口径）。
@@ -405,13 +415,20 @@ camera:
 
 ### 安全
 
-- **`auto_fire` 现状**：`configs/infantry.yaml`、`configs/sentry.yaml`（Mock）为 `true`；`configs/sentry_hik*.yaml` 与本地 `sentry_test.yaml` 为 `false`。Aimer 仅在“目标本帧有效 + 弹道可解 + 角度在容差内”时请求 fire；WDU Seasky 还要经 `FireController` 门控。
-- **WDU 开火是电平命令**：`AUTO_FIRE(0x0009)` 会让下位机按 10 发/s 连续拨弹，`target_state` 不门控开火；`min_on_ms=250 ms` 约 2~3 发，`0x0001` 无法单发（`LOAD_1_BULLET` 不可达）。`AUTO_AIM(0x0006/0x0002)` 保持摩擦轮 ON 但拨弹停——**`auto_fire=false` 仍会转摩擦轮**，无开火 bench 也要远离摩擦轮/拨弹口。
+> **2026-12-31 实弹事故与硬性规则**：长时间跟踪时下位机多次离开 `AUTO_AIM` 回到 READY+`mode=0` 手动，VRA 在右区直接连发；上位机 `auto_fire=0` 且从未发 `AUTO_FIRE`。详见 [开火安全复盘](<docs/20261231开火安全复盘.md>)。以下规则优先于任何 bench 便利性。
+
+- **弹**：任何跟踪/保活/`AUTO_AIM`/`--tracking-only`/fps 测试都不得在供弹管或弹匣内留弹；只在“本次即实弹”时上弹。
+- **遥控器**：非开火时 **VRA 最左、SWA 上拨**；**SWB 不是停火开关，SWA 才是急停**。SWB 信号抖动/失效时下位机可在 READY 下回到手动，VRA 右区直接 `LOAD_BURSTFIRE`，与上位机发什么无关；**严禁用“上位机没发 AUTO_FIRE”推断下位机不会开火**。
+- **开火闸**：WDU 实弹必须同时满足：`--allow-fire`（`preview_serial`/`sentry_main`，默认闭锁）+ 配置 `aimer.auto_fire: true` + 物理清场 + 用户明确确认 + SWA 可随时上拨；未武装时 `FireController` reason=`FIRE_NOT_ARMED`。`--tracking-only` 只发 `NO_FIRE`（0x0004，摩擦轮 OFF/拨弹停、云台仍跟踪）；普通跟踪在 AUTO_AIM 仍可能发 `0x0006`（摩擦轮 ON、拨弹停），无弹跟踪必须用 `--tracking-only`。
+- **实弹前置门**（缺一不可，按顺序）：① 只读预览验证 SWB/SBUS 稳定性——保持 SWB 下拨，`gimbal mode` 必须连续数分钟稳定为 1，若跳变先修开关/接插件/失效保护；② 烧录下位机保护补丁（SWB 30 ms 去抖、VRA 右区需先回左区武装、`AUTO_FIRE` 仅 `target_state=READY_TO_FIRE` 生效）并空弹验证；③ 空弹验证通过后才装弹。**当前实车固件仍为 `b37f761`，补丁未编译/未烧录；事故后未再实弹。**
+- **`auto_fire` 现状**：`configs/infantry.yaml`、`configs/sentry.yaml`（Mock）为 `true`；`configs/sentry_hik*.yaml` 与本地 `sentry_test.yaml` 为 `false`。Aimer 仅在“目标本帧有效 + 弹道可解 + 角度在容差内”时请求 fire；WDU Seasky 还要经 `FireController` 与 `--allow-fire` 双重门控。
+- **WDU 开火是电平命令**：`AUTO_FIRE(0x0009)` 会让下位机按 10 发/s 连续拨弹，`min_on_ms=250 ms` 约 2~3 发，`0x0001` 无法单发（`LOAD_1_BULLET` 不可达）。`AUTO_AIM(0x0006/0x0002)` 保持摩擦轮 ON 但拨弹停——**`auto_fire=false` 仍会转摩擦轮**，无开火 bench 也要远离摩擦轮/拨弹口。实车 `b37f761` 的 `target_state` 不门控 `AUTO_FIRE`（保护补丁未烧录）。
+- **手动路径**：READY + SWB 上拨时下位机不执行 `0x0001`，由遥控器直接控制：VRA 右区=连发、中位=单发、SWD 控制摩擦轮；SWB 上拨不清已存 `fire_mode`。手动模式只能靠 **SWA 急停 + VRA 最左**保证安全。
 - **Pitch 符号**：下位机 `b37f761` 把 `+Δpitch` 当抬头，与上位机“下正”相反；`scripts/gimbal_track_test.sh` 默认 `--pitch-sign invert`、`preview_serial --invert-pitch` 在发送前取反；`sentry_main` 未取反，直接驱动下位机前必须对齐（见 [WDU 联调 §4/§7](<docs/WDU哨兵上下位机联调.md>)）。
 - **停火时序**：下位机约 100 ms 无 `0x0001` 才离线关摩擦轮/拨弹；停发后仍会执行最后收到的 `fire_mode` 到看门狗，短脉冲不等于精确发数。**SWB 上拨不会清空下位机已存的 `fire_mode`**；急停以 **SWA** 为准。
-- **实车顺序**：先只读预览（`gimbal_track_test.sh preview`）→ 轴检查/无开火方向复现（`auto_fire=false`）→ 空弹 dry-run（本地副本 `auto_fire=true` + `--allow-fire --pulse`）→ 实弹仅在用户确认、SWA 随时可上拨、靶区安全时进行。**当前未做实弹/命中验证**，在空弹 dry-run 通过前不要开火。
+- **实车顺序**：只读预览（`gimbal_track_test.sh preview`）→ SWB/SBUS 稳定性检查（只读、空弹）→ 轴检查/无开火 `--tracking-only` 跟踪（清空供弹）→ 空弹 dry-run（本地副本 `auto_fire=true` + `--allow-fire --pulse`，且已烧录下位机补丁）→ 实弹仅在用户确认、清场、SWA 随时可上拨时进行。**当前未完成实弹/命中验证**；旧 `watch_long_track_nofire.sh` 禁止使用，长时观察只用 `watch_long_track_safe.sh`。
 - **无下位机串口只看相机自瞄窗口**：`./scripts/gimbal_track_test.sh preview` 在串口缺失时会自动复制一份 mock 云台配置（不打开串口、不发 `0x0001`）；也可用 `preview --config configs/sentry_hik.yaml`（`gimbal.mock=true`，强光 5 ms/10 dB/120 fps）直接看真实相机 + 检测/跟踪/瞄准 HUD。`track`/`check` 仍需要真实串口，缺少时会提前报错并提示改用 `preview`。
-- **无目标时**：WDU 接管期间（`keep_friction=true`）发 `0x0002`（保摩擦轮/停拨弹/冻结云台/不切手动）；SP 或 `IDLE` 发 `control=false`/mode=0。
+- **无目标时**：WDU 接管期间（`keep_friction=true` 且非 `--tracking-only`）发 `0x0002`（保摩擦轮/停拨弹/冻结云台/不切手动）；`--tracking-only` 发 `0x0004`（NO_FIRE）；SP 或 `IDLE` 发 `control=false`/mode=0。`sentry_main`/`preview_serial` 在 IDLE/手动不发 TX。
 
 ---
 
@@ -445,7 +462,7 @@ camera:
 
 - **相机实时画面**（无相机时显示 Mock 合成图）；
 - **细黄框**：所有已解算的候选装甲板；**粗绿框 + `LOCKED`**：当前锁定目标；**粗橙框 + `TEMP LOST`**：短暂丢失时保留的最后位置；3v3 下其余跟踪轨迹用蓝框 + `TRACK #id`；
-- **顶部 HUD**：第一行 `SENTRY/INFANTRY | mode | FPS | latency | armors`（多目标追加 `tracks: N`）；第二行 `TARGET: tracking/temp_lost/lost | dist | yaw | pitch | fire: ON/OFF`，AUTO_AIM 下末尾追加 `[AUTO_FIRE]`（最近一次 TX 的 `fire_mode`），只读预览追加 `send: OFF`；vehicle 模式第三行 `VEH #id: c=(x,y,z) a=... w=... r=... plate k/N nis=...`；
+- **顶部 HUD**：第一行 `SENTRY/INFANTRY | mode | FPS | latency | armors`（多目标追加 `tracks: N`）；第二行 `TARGET: tracking/temp_lost/lost | dist | yaw | pitch | fire: ON/OFF`，AUTO_AIM 下末尾追加 `[AUTO_FIRE]`（最近一次 TX 的 `fire_mode`），只读预览追加 `send: OFF`；非 AUTO_AIM/手动时第二行变为红色 `!! MANUAL/IDLE: VRA RIGHT = BURST FIRE; keep VRA LEFT / SWA UP; SWB != stop !!`；vehicle 模式第三行 `VEH #id: c=(x,y,z) a=... w=... r=... plate k/N nis=...`；
 - **淡紫细框 + `VEH #id`（M2，11D 整车框）**：有活动 vehicle track 时，用 `TrackInfo` 的整车状态 + `Projection` 投影旋转环与车体余量（半径外扩 0.06 m、高度 ±0.17 m），框住整车；选中目标亮紫、其余暗紫、`temp_lost` 橙色；tentative 不画。**只用于可视化**，M1 灯条聚类暂未接入；反光误检由 `detector.suppress_reflections` 在灯条级处理；
 - **右下角俯视雷达**（vehicle 模式，保留）：世界 x 朝上、y 朝左，显示旋转中心/4 块板预测位置/选中板（绿）/车心/原点；
 - **左下角**：`q / ESC: quit`。
@@ -470,7 +487,7 @@ camera:
 - **EKF/AIM 指标**（x≈960..1424, y=140）：`EKF PREDICTION 11D/6D track=#id upd=ON/OFF`、`EKF p=(x,y,z) |v| age`、`v=(...)`；vehicle 显示 `VEH c=... w=... r=... nis=...`，cv6 显示 `AIM plate k/N dist`；`PRED t=...ms aim=(...) lead=...`、`LEAD raw/max/fly/delay`、`BALL v0/k/pitch`、`CMD yaw/pitch/err/tol`（超容差变橙）、`COV sigma=... lead_enabled=... temp_lead=...`。无目标时显示 `EKF: NO TARGET` 与 `FIRE: ... [reason]`；不可解显示 `PRED: NO SOLUTION (trajectory unsolvable)`。
 - **TOP x-y mini-plot**（y=350）：世界 x 朝上、y 朝左；自适应量程（上限 12 m）；画整车环/4 板（选中板红）、目标未来路径、EKF 青十字、提前金箭头、AIM 红点、XY 2σ 白椭圆。
 - **SIDE d-z mini-plot**（x=1200, y=350）：水平距离–高度；画绿弹道弧、目标未来路径、EKF 青十字、AIM 红点，便于看提前量与下坠。
-- **DECISION / TX / LOWER 开火与链路面板**（y=530）：`DECISION: ON [FIRING/HOLD] held=...ms` 或 `OFF [reason]`；`GATES req=... elig=... auto=... err=(yaw,pitch)`（`req`=Aimer 原始请求，`elig`=硬门+Aimer 容差，`auto`=auto_fire 配置）；`TX: send=ON age=... mode=... target=...` 或 `TX: send=OFF (read-only preview / no frames)`；`TX: hz=... keep_friction=... hb=...`；`LOWER: no feedback (n/a); expected friction=... feed=...`（**仅按最近 TX 的 fire_mode 推断的预期动作，不是实测**）；`LEAD raw -> clamped ... fire_req=...`。
+- **DECISION / TX / LOWER 开火与链路面板**（y=530）：`DECISION: ON [FIRING/HOLD] held=...ms` 或 `OFF [reason]`；`GATES req=... elig=... auto=... err=(yaw,pitch)`（`req`=Aimer 原始请求，`elig`=硬门+Aimer 容差，`auto`=auto_fire 配置）；`TX: send=ON age=... mode=... target=...`、`TX: send=OFF (read-only preview / no frames)` 或 `TX: STOPPED (manual/IDLE; upper sends nothing)`；`TX: hz=... keep_friction=... hb=...`；`LOWER`：手动模式显示红色 `LOWER: MANUAL - VRA/SWD controls fire!` 与 `!! VRA RIGHT=BURST; VRA LEFT/SWA UP; SWB!=stop !!`，`--tracking-only` 显示绿色 `LOWER: SAFE TRACKING (NO_FIRE): friction=OFF feed=STOP`，其余按最近 TX 推断预期动作并标注 `AUTO_FIRE BLOCKED (no --allow-fire)`（**不是实测；手动模式不再声称 feed=STOP**）；`LEAD raw -> clamped ... fire_req=...`。
 - **图例**（y=668，高 62）：`CYAN EKF/VEL PINK FUTURE GOLD LEAD RED AIM GREEN BALLISTIC` / `WHITE 2sigma ORANGE TEMP_LOST/CLAMP GRAY aim 2sigma` / `LAVENDER THIN = VEHICLE BOX (M2 11D projection)`。
 - **降级与位置**：右列仅在宽≥1100 且高≥800 时出现；TOP/SIDE mini-plot 与图例仅在 ≥1300×960 时出现；更小只保留图面叠加 + HUD + 雷达。右列位于右下雷达上方；标记标签会自动避让 HUD/右列/左下角提示。
 - 图面叠加与右列只读，不改变 Aimer/FireController 输出；`AimDebug` 仅在需要时计算，但 `sentry_main`/预览每帧传入，故渲染与快照仍有开销（未单独量化）。
@@ -479,17 +496,17 @@ camera:
 
 - 图上方（y=146）额外绘制 **CAM FRAME** 面板：`theta_h/theta_v`（相机系离轴角，右/下为正，**不是**命令 yaw/pitch）、目标像素/距离、洋红光轴（`cx,cy`）与灰画面中心，以及对应图面十字线。
 - 默认**只读**：`TX: send=OFF`，不发 `0x0001`、不启用心跳；`--send` 或 `--send-flag FILE` 才启用真实发送（脚本 `track` 用标志文件 + Enter 启停，`--pulse N` 到点自动停发）。
-- 只读/IDLE 下仍会跑检测/跟踪并计算 Aimer 调试快照，因此可看到 EKF/AIM 面板与叠加层；但 `DECISION` 为 `OFF [IDLE/AUTO_FIRE_OFF]`，不会接管/发送。
+- 只读/IDLE 下仍会跑检测/跟踪并计算 Aimer 调试快照，因此可看到 EKF/AIM 面板与叠加层；但不会接管/发送（`TX: STOPPED` 或 `send=OFF`，手动/IDLE 显示红色告警）。只有下位机处于 `AUTO_AIM` 且发送标志有效时才发送；离开 `AUTO_AIM` 后 TX 锁存关闭，须删除并重建发送标志（或重启预览）才可重新武装；`--allow-fire` 默认关闭，`--tracking-only` 只发 NO_FIRE(0x0004)。
 - `--invert-pitch` 在发送前把上位机下正 pitch 取反（脚本 `--pitch-sign invert`，默认）；`--send-hz 0` 表示每个相机帧发送。
 
 使用说明：
 
 - 按 `q` / `ESC` 或点击窗口关闭按钮退出；窗口默认缩到约 1200×900 并尽量移到可见区域，可拖拽缩放。
-- `sentry_main` 在未进入 `AUTO_AIM`（IDLE）时不跑检测/跟踪，只显示相机画面、等待 SWA+SWB 提示与无目标的右列面板（`EKF: NO TARGET`、`FIRE: ...`、TX 空闲帧）；`preview_serial` 只读/IDLE 仍显示检测/EKF 叠加层（不发送）。
+- `sentry_main` 在未进入 `AUTO_AIM`（IDLE/手动）时不跑检测/跟踪、不发送任何 `0x0001`、关闭心跳，只显示相机画面、红色手动告警（VRA 右区=连发、SWA 急停、SWB 非停火）与无目标的右列面板（`EKF: NO TARGET`、`FIRE: ...`、`TX: STOPPED`）；`preview_serial` 只读/IDLE 仍显示检测/EKF 叠加层（不发送）。
 - 窗口文字为 OpenCV 英文字体：`LOCKED`=已锁定，`TEMP LOST`=短暂丢失，`fire`=最终开火命令（`OFF` 表示不会开火），方括号 `[AUTO_FIRE]`/`[AUTO_AIM]`/`[NO_FIRE]`=最近一次 TX 的 `fire_mode`。
 - 需要 `DISPLAY`（WSLg 下已实测）；无 `DISPLAY` 时只告警并退回无窗口运行。
 - `auto_aim_offline_test --display` 共用同一套渲染；`--save-frame PATH` 可在无显示器时导出叠加层渲染帧（保存末帧，`send: OFF`）；离线回放没有真实相机延迟，HUD 中 `latency` 显示 `--`。
-- 本次验证抓图在仓库外 `/home/saobing/yc_live_bench/verification/`（`overlay_11d_offline.jpg` 离线 11D 回放、`overlay_cv6_mock_preview.jpg` Mock 预览、`overlay_real_camera_idle.jpg` 真实相机只读 IDLE）；**尚未做接管/开火 bench 抓图**。
+- 本次验证抓图在仓库外 `/home/saobing/yc_live_bench/verification/`（`overlay_11d_offline.jpg` 离线 11D 回放、`overlay_cv6_mock_preview.jpg` Mock 预览、`overlay_real_camera_idle.jpg` 真实相机只读 IDLE）；**接管/受控实弹 bench 抓图仍缺**，2026-12-31 实弹事故见 [复盘](<docs/20261231开火安全复盘.md>)。
 
 ![实时调试窗口（旧版：离线回放实拍蓝灯目标；当前版本新增右侧面板与 EKF/开火叠加层，新截图待补）](docs/images/sentry_tracking_window.png)
 
@@ -547,7 +564,7 @@ LD_LIBRARY_PATH=/opt/MVS/lib/64 MVCAM_COMMON_RUNENV=/opt/MVS/lib/64 MVCAM_SDK_PA
 ./build/camera_snapshot_test configs/sentry_hik.yaml /tmp/snap board --interval 1.0 --max 1
 ```
 
-> 不要直接拿 `gimbal.mock: false` 的实车配置运行 `sentry_main`：它会真实向云台发指令，且 Pitch 尚未在 `sentry_main` 侧取反。实车闭环用 6.4 的 `gimbal_track_test.sh track`。
+> 不要直接拿 `gimbal.mock: false` 的实车配置运行 `sentry_main`：它会真实向云台发指令，且 Pitch 尚未在 `sentry_main` 侧取反；无弹跟踪请加 `--tracking-only`（仅 NO_FIRE），实弹需 `--allow-fire` 且配置 `auto_fire=true`。实车闭环优先用 6.4 的 `gimbal_track_test.sh track`（默认 `--tracking-only`）。
 
 ### 6.2 录制 + 离线看自瞄（录完再看；无串口、无 DISPLAY）`[只读]`
 
@@ -649,16 +666,16 @@ aimer:
 ```
 
 ```bash
-# 轴检查：发 pitch ±6°/yaw ±6° 单帧；需要 SWA/SWB 已接管（active=1），云台周围安全；会动云台！
+# 轴检查：发 pitch ±6°/yaw ±6° 单帧（0x0006，摩擦轮 ON/拨弹停，不是只读！）；需要 SWA/SWB 已接管（active=1），云台周围安全；先清空供弹/弹匣，VRA 最左。
 ./scripts/gimbal_track_test.sh check
 
 # 只读预览（有串口时只读打开串口；不发 0x0001；先摆靶）
 ./scripts/gimbal_track_test.sh preview --config configs/sentry_test.yaml
 
-# 方向复现（推荐第一次）：按 Enter 后只发 1 秒再自动停；手放 SWA
+# 方向复现（推荐第一次）：按 Enter 后只发 1 秒再自动停；默认 --tracking-only（仅 NO_FIRE，摩擦轮 OFF/拨弹停）；清空供弹，手放 SWA，VRA 最左
 ./scripts/gimbal_track_test.sh track --pitch-sign invert --pulse 1.0
 
-# 连续跟踪：按 Enter 开始/停止发送，q 退出；Ctrl-C 安全退出并清发送标志
+# 连续跟踪：按 Enter 开始/停止发送，q 退出；同样默认 --tracking-only；检测到离开 AUTO_AIM 即撤防退出
 ./scripts/gimbal_track_test.sh track --pitch-sign invert --send-hz 60
 
 # 下位机 Pitch 符号已按建议取反修正后使用 normal
@@ -666,19 +683,31 @@ aimer:
 ```
 
 ```bash
-# [开火验证] 仅在确认安全、靶区清空、手放 SWA、且本地 configs/sentry_test.yaml 已显式设
-# aimer.auto_fire: true 后使用；首次务必短脉冲。当前未做实弹/命中验证，脚本不做安全承诺。
+# [开火验证] 仅在完成复盘“实弹前置门”（SWB/SBUS 稳定、下位机补丁已烧录并空弹验证、清场、
+# 用户确认、VRA 最左、手放 SWA）且本地 configs/sentry_test.yaml 已设 aimer.auto_fire: true 后使用；
+# 需显式 --allow-fire（默认不带时只发 NO_FIRE）。当前实车固件 b37f761 未含保护补丁，2026-12-31
+# 曾发生误开火事故（见 docs/20261231开火安全复盘.md），未完成受控实弹/命中验证。
 ./scripts/gimbal_track_test.sh track --pitch-sign invert --allow-fire --pulse 0.3
 ```
 
-> 没有下位机串口时 `check`/`track` 会直接报错并提示改用 `preview`，不会碰相机/云台；只读预览用 6.1。开火命令会真实发送 `AUTO_FIRE`，默认必须显式 `--allow-fire`；`auto_fire=false` 时任何情况下都不会发送 `AUTO_FIRE`。完整安全顺序见 [WDU 联调 §8.1](<docs/WDU哨兵上下位机联调.md>)。
+> 没有下位机串口时 `check`/`track` 会直接报错并提示改用 `preview`，不会碰相机/云台；只读预览用 6.1。`track` 默认 `--tracking-only`（只发 `NO_FIRE` 0x0004）；`AUTO_FIRE` 需显式 `--allow-fire` 且配置 `auto_fire=true`，`preview_serial`/`sentry_main` 也要求 `--allow-fire`（默认闭锁）。直接运行二进制时同理：
+>
+> ```bash
+> # 无弹安全跟踪（NO_FIRE 0x0004；清空供弹）
+> ./build/sentry_main configs/sentry_test.yaml --tracking-only
+> # 实弹（完成复盘“实弹前置门”后；仍需本地副本 aimer.auto_fire: true、清场、用户确认、SWA）
+> ./build/sentry_main configs/sentry_test.yaml --allow-fire
+> # preview_serial 直接运行：--allow-fire 默认关闭；未加时只可能发 AUTO_AIM/NO_FIRE，且仅下位机 AUTO_AIM 时发送
+> ```
+>
+> 完整安全顺序与实弹前置门见 [开火安全复盘](<docs/20261231开火安全复盘.md>) 和 [WDU 联调 §8.1](<docs/WDU哨兵上下位机联调.md>)。
 
 ### 6.5 自动测试/回归（无硬件）`[无硬件]`
 
 ```bash
 cd /home/saobing/YC_vision
 
-# 全部自动测试（当前 11/11）
+# 全部自动测试（当前 11/11，2026-12-31 含开火安全闸/安全跟踪回归）
 ctest --test-dir build --output-on-failure
 
 # 单独运行
@@ -710,6 +739,8 @@ ctest --test-dir build --output-on-failure
 |---|---|---|---|
 | `configs/sentry_hik.yaml` | 真实海康（120fps/5ms/10dB，强光） | `mock: true` | 只读预览、`sentry_main --display`、离线回放；**不会驱真实云台** |
 | `configs/sentry_hik_yolo_pretrain.yaml` | 真实海康（40fps/5ms） | `mock: true` | YOLO 预训练预览/离线对比 |
+| `configs/sentry_dataset_capture.yaml` | 真实海康（40fps/16ms/12dB，暗室） | `mock: true` | 仅相机数据集采集：`scripts/capture_dataset.sh` |
+| `configs/sentry_dataset_capture_bright.yaml` | 真实海康（40fps/3ms/10dB，亮场白背景） | `mock: true` | 仅相机数据集采集/录视频：`record_dataset_video.sh --config ...` |
 | `configs/sentry_test.yaml` | 真实海康 | 本地副本，通常 `mock: false` | `track`/`check` 实车 bench；不提交 |
 | `configs/sentry.yaml` | Mock | `mock: true` | 无硬件跑通链路/HUD/叠加测试 |
 | `configs/infantry.yaml` | Mock | — | 步兵 Mock 链路 |
@@ -762,7 +793,7 @@ ctest --test-dir build --output-on-failure
 ./build/camera_rotate_180_test    # 相机倒置 rotate_180：Mock 倒置帧 -> 翻转 -> 检测/PnP
 ./build/yolo_obb_test             # YOLO OBB 预处理/解码/NMS/角点顺序
 ./build/wdu_sentry_link_test      # Seasky 固定基准帧、flags 矩阵、伪终端链路与心跳保活
-./build/fire_controller_test      # WDU 开火门控：最短保持/迟滞/换目标硬停/保摩擦轮/SP 透传
+./build/fire_controller_test      # WDU 开火门控：默认闭锁/--allow-fire/--tracking-only、最短保持/迟滞/换目标硬停/保摩擦轮/SP 透传
 ./build/aim_debug_test            # EKF 提前量/限幅、弹道采样、协方差、Projection、AimDebug
 ./build/aim_view_overlay_test     # 无头渲染 EKF/弹道/开火叠加层与右列布局（输出 /tmp 图）
 ./build/infantry_main configs/infantry.yaml --frames=300
@@ -809,7 +840,7 @@ ctest --test-dir build --output-on-failure
 # 打开 visualization/test/index.html 或 visualization/test/annotated.mp4
 ```
 
-当前开发机 WSL 没有 `/dev/video*`、`/dev/ttyUSB*`、`/dev/ttyACM*`，不接相机和串口；比赛上位机（NUC 原生 Ubuntu）已就绪，海康 MV-CS016-10UC 直连上位机。真实 UVC 相机、步兵 SP 串口云台、达妙 IMU 仍只做了编译/接口验证；WDU 哨兵下位机已完成 Yaw 追踪/方向（2026-12-19）与 Pitch 响应/闭环（2026-12-25，下位机 `5457a55`，上位机取反）实车验证；当前 `b37f761` 的 Pitch 符号问题仍靠取反处理，`fire_mode`/摩擦轮/拨弹与保活/心跳**尚未实车验证**（无 SWA/SWB 接管、空弹 dry-run、实弹记录；仅真实相机只读预览 IDLE 与离线/Mock 渲染）。见 [WDU 联调第 8 节](<docs/WDU哨兵上下位机联调.md>)。
+当前开发机 WSL 没有 `/dev/video*`、`/dev/ttyUSB*`、`/dev/ttyACM*`，不接相机和串口；比赛上位机（NUC 原生 Ubuntu）已就绪，海康 MV-CS016-10UC 直连上位机。真实 UVC 相机、步兵 SP 串口云台、达妙 IMU 仍只做了编译/接口验证；WDU 哨兵下位机已完成 Yaw 追踪/方向（2026-12-19）与 Pitch 响应/闭环（2026-12-25，下位机 `5457a55`，上位机取反）实车验证；当前 `b37f761` 的 Pitch 符号问题仍靠取反处理。**2026-12-31 实弹测试发生连续误开火事故**（上位机未发 `AUTO_FIRE`；下位机多次回到 READY+`mode=0` 手动，VRA 右区连发；SWB/SBUS 观测与用户口述矛盾），详见 [复盘](<docs/20261231开火安全复盘.md>)。事故后上位机已加 `--allow-fire` 默认闭锁、`--tracking-only` 安全跟踪、HUD 手动告警与 watcher 撤防（`ctest` 11/11）；下位机保护补丁未编译/未烧录，实车固件仍为 `b37f761`。**未完成受控实弹/命中验证**；只读预览与离线/Mock 渲染已做。见 [WDU 联调第 8 节](<docs/WDU哨兵上下位机联调.md>)。
 
 浏览器实时预览/实车 bench 脚本 `scripts/gimbal_track_test.sh` 依赖仓库外的 `/home/saobing/yc_live_bench/`（`preview_serial.cpp`、`mjpeg_server.py`、`wdu_axis_check.py`），不在本仓库内；它链接 `build/` 静态库，静态库/相关头文件更新后会自动重编 `preview_serial`（或 `--rebuild`）。本次渲染验证抓图位于 `/home/saobing/yc_live_bench/verification/`：`overlay_11d_offline.jpg`（离线 11D 回放）、`overlay_cv6_mock_preview.jpg`（Mock 预览）、`overlay_real_camera_idle.jpg`（真实相机只读 IDLE）。
 
@@ -899,13 +930,13 @@ python3 -m http.server 8000
 
 - WDU 下位机（`b37f761`）已接入 `0x0001` 的 Yaw/Pitch 增量与 `fire_mode`（摩擦轮 + 10 发/s 连发拨弹），但边界/待办如下：
   - **Pitch 符号尚未对齐**：下位机把 `+Δpitch` 当抬头，上位机“下正”；Pitch 台架已用 `--pitch-sign invert` 验证响应/闭环，但 `sentry_main` 未取反，直接驱动前需把下位机改为 `-1` 或在上位机增加取反（[WDU 联调 §4/§7](<docs/WDU哨兵上下位机联调.md>)）；
-  - **开火为开环**：无弹量/热量/摩擦轮/拨弹/发数反馈，`0x0001` 无法单发（`LOAD_1_BULLET` 不可达），`min_on_ms=250 ms` 约 2~3 发；停发后下位机仍会执行最后 `fire_mode` 到约 100 ms 看门狗，短脉冲不等于精确发数；SWB 上拨不会清空已存 `fire_mode`，急停靠 SWA；
-  - **实车开火/保活尚未验证**：`b37f761` 未做 SWA/SWB 接管、空弹 dry-run、实弹或弹着/命中记录；目前只有协议/门控/离线可视化测试与只读预览 IDLE 抓图；按 [WDU 联调 §8.1](<docs/WDU哨兵上下位机联调.md>) 顺序执行，**本文档不宣称任何实弹/命中结果**；
-  - `scripts/gimbal_track_test.sh` 依赖外部 `/home/saobing/yc_live_bench/` 预览工具（不在仓库），静态库/头文件更新后需由脚本自动重编 `preview_serial`；
+  - **开火为开环且手动路径可绕过上位机**：无弹量/热量/摩擦轮/拨弹/发数反馈，`0x0001` 无法单发（`LOAD_1_BULLET` 不可达），`min_on_ms=250 ms` 约 2~3 发；停发后下位机仍会执行最后 `fire_mode` 到约 100 ms 看门狗；SWB 上拨不清 `fire_mode`，手动下 VRA 右区直接连发；`b37f761` 无 SWB 去抖/手动 VRA 锁存/`AUTO_FIRE` READY 门控（保护补丁未编译/未烧录）；急停靠 SWA；
+  - **2026-12-31 实弹事故与验证状态**：长时间跟踪时发生连续误开火（上位机未发 `AUTO_FIRE`；下位机多次回手动、VRA 右区连发），详见 [复盘](<docs/20261231开火安全复盘.md>)。事故后上位机加 `--allow-fire` 默认闭锁、`--tracking-only` 安全跟踪（NO_FIRE 0x0004）、preview 离 AUTO_AIM 锁存、sentry_main 手动不发 TX、HUD 手动告警、脚本/watcher 撤防（`ctest` 11/11）；**下位机补丁未编译/未烧录，实车仍为 `b37f761`，未完成受控实弹/命中验证**；按复盘“实弹前置门”与 [WDU 联调 §8.1](<docs/WDU哨兵上下位机联调.md>) 顺序执行，**本文档不宣称任何实弹/命中结果**；
+  - `scripts/gimbal_track_test.sh` 依赖外部 `/home/saobing/yc_live_bench/` 预览工具（不在仓库），静态库/头文件更新后需由脚本自动重编 `preview_serial`；长时观察只用 `/home/saobing/yc_live_bench/watch_long_track_safe.sh`，旧 `watch_long_track_nofire.sh` 禁用；
 - YOLO-OBB 后端还没有用真实数据训练出的权重；真实采集、标注、训练、性能/测距验收和阈值标定待完成；兵种/号码分类仍未接入（`Armor::name` 仍为 `not_armor`）；
 - 整车旋转/装甲切换模型（`tracker.model: vehicle`）已完成离线回放与 2026-12-28 实车**只读** bench（407.5 s：幽灵选中 237→0、干净静态换轨 5→0、`|yaw|>10°` 0；见 [实车 bench](<docs/实车bench_20261228_旋转靶车.md>)），但**加门后实车复测与 AUTO_AIM 闭环 yaw 验证未完成**；自制 128 mm 板相对 135 模型仍有约 +8.5 cm 残余尺度偏差待卡尺/卷尺复核；`type_prior: small` 不覆盖大板、检测器阈值/跨板误配仍待改进；1v1 仍为 cv6；EKF/开火叠加层仅用于显示，无头测试不代表实车可读性；
 - 线性阻力弹道已实现，但 `air_resistance_k`/弹速/枪管偏移仍待实测标定；二次阻力、风、自旋未实现；
-- 海康 MV-CS016-10UC 直连比赛上位机；相机→云台外参、弹道与枪管偏移等仍待实车标定；迈德威视 SDK 实机后端未实现；
+- 海康 MV-CS016-10UC 直连比赛上位机；相机→云台外参 2026-12-31 已完成首轮有效值标定（待 2/3/5m/方向验收）；弹道、枪管偏移等仍待实车标定；迈德威视 SDK 实机后端未实现；
 - 实车标定、动态测试、场地调参。
 
 优先级、量化指标和验证方法见 **[docs/待改进与精度提升.md](docs/待改进与精度提升.md)**。

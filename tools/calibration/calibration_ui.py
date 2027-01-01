@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Browser UI for camera intrinsic calibration capture (no DISPLAY required).
+"""Browser UI for camera capture (intrinsic calibration or YOLO dataset), no DISPLAY required.
+
+Two modes:
+  --mode calibration (default): ChArUco board capture, 25-40 poses.
+  --mode dataset: armor-plate dataset capture; same save/undo/counter/live view,
+                  but with dataset shooting checklist and no ChArUco reference.
 
 Works together with:
 
@@ -7,6 +12,8 @@ Works together with:
         --control-dir /tmp/yc_calib_ctl
     python3 tools/calibration/calibration_ui.py \
         --control-dir /tmp/yc_calib_ctl --images-dir <images_dir> --port 8765
+    python3 tools/calibration/calibration_ui.py --mode dataset \
+        --control-dir <ctl> --images-dir <images> --port 8766
 
 `camera_snapshot_test --control-dir DIR` writes:
     DIR/frame.jpg    latest preview (JPEG, no overlay; camera.rotate_180 applied)
@@ -192,6 +199,41 @@ refresh();
 </html>
 """
 
+# Dataset-capture variant of the same page.  The underlying capture process and
+# save/undo/quit protocol are identical; only the title, helper text and
+# ChArUco reference differ.  Keeping one UI/server means the calibration window
+# the team already uses can be reused for dataset capture without a second tool.
+DATASET_TIPS = """        <li>先锁死对焦环/光圈/镜头，再开始拍摄；中途不要动。</li>
+        <li>对准真实装甲板/机器人；自制的 128 mm 旋转靶只作辅助，不要替代正式板。</li>
+        <li>覆盖 2~6 m、蓝/红、大/小板；左右/上下/倾斜/远近各拍一些。</li>
+        <li>同一段拍静态 + 慢速 + 快速运动；保留部分反光/遮挡/截断样本。</li>
+        <li>每个场次再拍一批无装甲/反光/背景作为负样本（空 label）。</li>
+        <li>保持部署时的曝光/增益/照明/分辨率；画面太暗或过曝时先调灯，不要只改相机。</li>
+        <li>保存的是全分辨率无损 PNG；请检查上一张缩略图，模糊或角度重复可撤销重拍。</li>"""
+
+DATASET_HTML = (
+    INDEX_HTML
+    .replace("<title>YC_vision 内参标定采图</title>", "<title>YC_vision 装甲板数据集采集</title>")
+    .replace("<h1>YC_vision 内参标定采图</h1>", "<h1>YC_vision 装甲板数据集采集</h1>")
+    .replace(
+        '<span class="sub">camera.rotate_180 已应用 · 保存无损 PNG · 原分辨率</span>',
+        '<span class="sub">camera.rotate_180 已应用 · 保存无损 PNG · 原分辨率 · 曝光/照明需与部署一致</span>',
+    )
+    .replace("拍摄建议（25~40 张）", "拍摄清单（按场次/距离/颜色/大小分配）")
+    .replace(
+        """      <ul class="tips">
+        <li>先锁死对焦环/光圈，再开始采图；中途不要动。</li>
+        <li>标定板清晰、完整；覆盖画面四角与远近。</li>
+        <li>偏航/俯仰各 ±20~40°，并绕光轴旋转若干张。</li>
+        <li>避免反光/过曝/运动模糊；板面亮度均匀。</li>
+        <li>拍照后建议检查上一张缩略图是否清晰。</li>
+      </ul>""",
+        f"""      <ul class="tips">
+{DATASET_TIPS}
+      </ul>""",
+    )
+)
+
 
 def parse_status(path: Path) -> dict:
     status = {
@@ -232,6 +274,8 @@ def write_command(control_dir: Path, command: str) -> None:
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    index_html: str = INDEX_HTML
+    mode: str = "calibration"
     control_dir: Path = Path("/tmp/yc_calib_ctl")
     images_dir: Path | None = None
     board_path: Path | None = None
@@ -260,6 +304,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def _status_payload(self) -> dict:
         s = parse_status(self.control_dir / "status.txt")
+        # camera_snapshot_test is shared with calibration and its default ready
+        # message mentions a calibration board; keep the page accurate in the
+        # dataset mode.
+        if self.mode == "dataset":
+            s["message"] = (
+                s["message"].replace("标定板", "装甲板").replace("calibrate_camera.py", "标注")
+            )
         payload = dict(s)
         last_url = ""
         if self.images_dir is not None and s["last"]:
@@ -278,7 +329,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802
         path = urlparse(self.path).path
         if path in ("/", "/index.html"):
-            self._send(200, INDEX_HTML.encode("utf-8"), "text/html; charset=utf-8")
+            self._send(200, self.index_html.encode("utf-8"), "text/html; charset=utf-8")
         elif path == "/health":
             frame_ok = (self.control_dir / "frame.jpg").exists()
             self._send_json({"ok": True, "frame": frame_ok})
@@ -384,6 +435,10 @@ class Server(ThreadingHTTPServer):
 def main() -> None:
     parser = argparse.ArgumentParser(description="YC_vision 浏览器内参标定采图界面")
     parser.add_argument("--control-dir", required=True, help="camera_snapshot_test --control-dir 的目录")
+    parser.add_argument(
+        "--mode", choices=("calibration", "dataset"), default="calibration",
+        help="calibration=内参标定采图；dataset=装甲板数据集采图（同一套保存/撤销/预览）",
+    )
     parser.add_argument("--images-dir", default="", help="保存 PNG 的目录（用于显示最近一张）")
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=8766)
@@ -398,13 +453,19 @@ def main() -> None:
     control_dir.mkdir(parents=True, exist_ok=True)
 
     repo_root = Path(__file__).resolve().parents[2]
-    board_path = Path(args.board).expanduser() if args.board else (
-        repo_root / "assets" / "targets" / "charuco_9x7_27mm_A4.png"
-    )
+    if args.mode == "dataset":
+        board_path = None
+        Handler.index_html = DATASET_HTML
+    else:
+        board_path = Path(args.board).expanduser() if args.board else (
+            repo_root / "assets" / "targets" / "charuco_9x7_27mm_A4.png"
+        )
+        Handler.index_html = INDEX_HTML
 
     Handler.control_dir = control_dir
     Handler.images_dir = Path(args.images_dir).expanduser() if args.images_dir else None
     Handler.board_path = board_path
+    Handler.mode = args.mode
 
     server = Server((args.host, args.port), Handler)
     try:
@@ -413,7 +474,8 @@ def main() -> None:
     except OSError:
         ip = "127.0.0.1"
     print("==============================================================", flush=True)
-    print(f" 标定采图界面: http://{ip}:{args.port}/", flush=True)
+    label = "装甲板数据集采集界面" if args.mode == "dataset" else "标定采图界面"
+    print(f" {label}: http://{ip}:{args.port}/", flush=True)
     print(f" 本机/端口转发: http://127.0.0.1:{args.port}/", flush=True)
     print(f" control_dir: {control_dir}", flush=True)
     if Handler.images_dir is not None:

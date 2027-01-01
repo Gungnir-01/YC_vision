@@ -74,6 +74,8 @@ constexpr std::uint16_t kFlagsAimConverging = static_cast<std::uint16_t>(
   io::wdu::kFireAutoAim | (io::wdu::kTargetConverging << 2));
 constexpr std::uint16_t kFlagsAutoFire = static_cast<std::uint16_t>(
   io::wdu::kFireAutoFire | (io::wdu::kTargetReadyToFire << 2));
+constexpr std::uint16_t kFlagsSafeTracking = static_cast<std::uint16_t>(
+  io::wdu::kFireNoFire | (io::wdu::kTargetConverging << 2));  // 0x0004
 
 constexpr double kRadToDeg = 57.2957795130823208768;
 
@@ -243,6 +245,7 @@ void set_not_in_tolerance(AimDebug & aim, double yaw_deg, double pitch_deg = 0.0
 void test_defaults_and_idle()
 {
   FireController fc(write_config("defaults", "gimbal:\n  protocol: seasky\n"));
+  fc.set_allow_live_fire(true);  // 测试显式武装；默认闭锁另测
   CHECK(fc.seasky());
   CHECK(fc.enabled());
   CHECK(fc.keep_friction());
@@ -286,6 +289,7 @@ void test_keep_friction_and_enabled_config()
   // keep_friction=false：接管时不保摩擦轮；无目标帧退化为 0x0000，但开火不受影响。
   {
     FireController fc(write_config("no_keep", seasky_config(true, true, false)));
+  fc.set_allow_live_fire(true);  // 测试显式武装；默认闭锁另测
     CHECK(fc.seasky());
     CHECK(fc.enabled());
     CHECK(!fc.keep_friction());
@@ -324,6 +328,7 @@ void test_keep_friction_and_enabled_config()
   // fire_controller.enabled=false：Seaskey 也原样透传，不保摩擦轮。
   {
     FireController fc(write_config("disabled", seasky_config(true, false, true)));
+  fc.set_allow_live_fire(true);  // 测试显式武装；默认闭锁另测
     CHECK(fc.seasky());
     CHECK(!fc.enabled());
     CHECK(!fc.keep_friction());
@@ -356,6 +361,7 @@ void test_sp_pass_through()
 {
   FireController fc(
     write_config("sp", seasky_config(true, true, true, 250.0, 4.0, 8.0, "sp")));
+  fc.set_allow_live_fire(true);  // 测试显式武装；默认闭锁另测
   CHECK(!fc.seasky());
   CHECK(fc.enabled());
   CHECK(!fc.keep_friction());
@@ -403,6 +409,7 @@ void test_auto_fire_disabled()
   // aimer.auto_fire=false：Aimer 不会请求开火，raw.fire=false。
   {
     FireController fc(write_config("auto_fire_off", seasky_config(false, true, true)));
+  fc.set_allow_live_fire(true);  // 测试显式武装；默认闭锁另测
     FireStatus st;
     auto aim = aim_ok(5);
     aim.auto_fire = false;
@@ -428,6 +435,7 @@ void test_auto_fire_disabled()
   // 配置允许开火，但运行时 AimDebug.auto_fire=false（例如调试关闭）：同样不启动。
   {
     FireController fc(write_config("runtime_auto_fire_off", seasky_config(true, true, true)));
+  fc.set_allow_live_fire(true);  // 测试显式武装；默认闭锁另测
     FireStatus st;
     auto aim = aim_ok(5);
     aim.auto_fire = false;
@@ -444,6 +452,7 @@ void test_auto_fire_disabled()
 void test_no_target_and_gates()
 {
   FireController fc(write_config("gates", seasky_config()));
+  fc.set_allow_live_fire(true);  // 测试显式武装；默认闭锁另测
   FireStatus st;
   const auto state = state_of();
   const auto t0 = Clock::now();
@@ -560,6 +569,7 @@ void test_no_target_and_gates()
 void test_start_min_on_and_release_hysteresis()
 {
   FireController fc(write_config("default_hysteresis", seasky_config()));
+  fc.set_allow_live_fire(true);  // 测试显式武装；默认闭锁另测
   FireStatus st;
   const auto state = state_of();
   const auto t0 = Clock::now();
@@ -664,6 +674,7 @@ void test_start_min_on_and_release_hysteresis()
 void test_abort_during_hold()
 {
   FireController fc(write_config("abort", seasky_config()));
+  fc.set_allow_live_fire(true);  // 测试显式武装；默认闭锁另测
   FireStatus st;
   const auto state = state_of();
   const auto t0 = Clock::now();
@@ -715,6 +726,7 @@ void test_abort_during_hold()
 void test_temp_lost_and_target_switch()
 {
   FireController fc(write_config("targets", seasky_config()));
+  fc.set_allow_live_fire(true);  // 测试显式武装；默认闭锁另测
   FireStatus st;
   const auto state = state_of();
   const auto t0 = Clock::now();
@@ -809,6 +821,7 @@ void test_custom_config_and_min_on_zero()
   {
     FireController fc(
       write_config("custom", seasky_config(true, true, true, 100.0, 5.0, 9.0)));
+  fc.set_allow_live_fire(true);  // 测试显式武装；默认闭锁另测
     FireStatus st;
     const auto t0 = Clock::now();
     auto aim = aim_ok(5);
@@ -847,6 +860,7 @@ void test_custom_config_and_min_on_zero()
       "  release_tolerance_deg: -1\n"
       "  abort_tolerance_deg: 2\n";
     FireController fc(write_config("clamps", text));
+  fc.set_allow_live_fire(true);  // 测试显式武装；默认闭锁另测
     FireStatus st;
     auto aim = aim_ok(5);
     auto cmd = fc.apply(raw_aim(true), aim, state_of(), Clock::now(), &st);
@@ -869,6 +883,7 @@ void test_custom_config_and_min_on_zero()
       "  release_tolerance_deg: nan\n"
       "  abort_tolerance_deg: nan\n";
     FireController fc(write_config("nan_cfg", text));
+  fc.set_allow_live_fire(true);  // 测试显式武装；默认闭锁另测
     FireStatus st;
     auto aim = aim_ok(5);
     auto cmd = fc.apply(raw_aim(true), aim, state_of(), Clock::now(), &st);
@@ -881,10 +896,123 @@ void test_custom_config_and_min_on_zero()
   }
 }
 
+// 安全闸：默认闭锁（无 --allow-fire 绝不发 AUTO_FIRE）；--tracking-only 只发 NO_FIRE。
+void test_live_fire_interlock_and_safe_tracking()
+{
+  {
+    FireController fc(write_config("interlock_default", seasky_config()));
+    // 默认未武装：即使 aimer.auto_fire=true、目标/容差都满足，也不得开火。
+    CHECK(!fc.allow_live_fire());
+    CHECK(!fc.safe_tracking());
+    auto aim = aim_ok(5);
+    FireStatus st;
+    auto cmd = fc.apply(raw_aim(true), aim, state_of(), Clock::now(), &st);
+    CHECK(!cmd.fire);
+    CHECK(st.reason == FireReason::LiveFireNotArmed);
+    CHECK_AIM_FLAGS(cmd, kFlagsAimConverging);
+    CHECK(st.keep_friction);
+
+    // 显式武装后才允许 AUTO_FIRE。
+    fc.set_allow_live_fire(true);
+    CHECK(fc.allow_live_fire());
+    cmd = fc.apply(raw_aim(true), aim, state_of(), Clock::now(), &st);
+    CHECK(cmd.fire);
+    CHECK(st.reason == FireReason::Holding || st.reason == FireReason::Firing);
+    CHECK_AIM_FLAGS(cmd, kFlagsAutoFire);
+
+    // 撤防后立即停火。
+    fc.set_allow_live_fire(false);
+    cmd = fc.apply(raw_aim(true), aim, state_of(), Clock::now(), &st);
+    CHECK(!cmd.fire);
+    CHECK(st.reason == FireReason::LiveFireNotArmed);
+  }
+
+  {
+    FireController fc(write_config("safe_tracking", seasky_config()));
+    fc.set_allow_live_fire(true);
+    fc.set_safe_tracking(true);
+    CHECK(fc.safe_tracking());
+    CHECK(!fc.keep_friction());
+
+    auto aim = aim_ok(5);
+    FireStatus st;
+    // 即使 Aimer 请求开火，安全跟踪也强制 NO_FIRE + CONVERGING（云台仍跟踪）。
+    auto cmd = fc.apply(raw_aim(true), aim, state_of(), Clock::now(), &st);
+    CHECK(cmd.control);
+    CHECK(!cmd.fire);
+    CHECK(cmd.safe_no_fire);
+    CHECK(!cmd.keep_friction);
+    CHECK(!st.fire);
+    CHECK(st.safe_tracking);
+    CHECK(st.reason == FireReason::SafeTracking);
+    CHECK_AIM_FLAGS(cmd, kFlagsSafeTracking);
+    // 安全跟踪下 idle() 也不保摩擦轮。
+    cmd = fc.idle(state_of(io::GimbalMode::SMALL_BUFF), &st);
+    CHECK(!cmd.keep_friction);
+    CHECK_AIM_FLAGS(cmd, kFlagsNoFireNoTarget);
+  }
+}
+
+// 距离自适应容差上限：FireController 的固定 release/abort 不得比 Aimer 容差更宽松。
+void test_tolerance_cap_from_aimer()
+{
+  FireController fc(write_config("tol_cap_abort", seasky_config()));
+  fc.set_allow_live_fire(true);
+  FireStatus st;
+  const auto t0 = Clock::now();
+  auto aim = aim_ok(5);
+  aim.tolerance_rad = tools::deg2rad(0.8);
+  auto cmd = fc.apply(raw_aim(true), aim, state_of(), t0, &st);
+  CHECK(cmd.fire);
+  CHECK_NEAR(st.release_tolerance_deg, 1.0, 1e-6);  // min(4, 1.25*0.8)
+  CHECK_NEAR(st.abort_tolerance_deg, 1.6, 1e-6);    // min(8, 2.0*0.8)
+
+  // 保持期内：1.4° <= 1.6° 仍可开火；1.8° > 1.6° 立即停火。
+  aim = aim_ok(5);
+  aim.tolerance_rad = tools::deg2rad(0.8);
+  set_errors_deg(aim, 1.4, 0.0);
+  cmd = fc.apply(raw_aim(false), aim, state_of(), ms_after(t0, 50.0), &st);
+  CHECK(cmd.fire);
+  aim = aim_ok(5);
+  aim.tolerance_rad = tools::deg2rad(0.8);
+  set_errors_deg(aim, 1.8, 0.0);
+  cmd = fc.apply(raw_aim(false), aim, state_of(), ms_after(t0, 60.0), &st);
+  CHECK(!cmd.fire);
+  CHECK(st.reason == FireReason::YawErrorTooLarge);
+
+  // 最短保持后：1.1° > 1.0° 停火；0.9° <= 1.0° 继续。
+  FireController fc2(write_config("tol_cap_release", seasky_config()));
+  fc2.set_allow_live_fire(true);
+  aim = aim_ok(5);
+  aim.tolerance_rad = tools::deg2rad(0.8);
+  cmd = fc2.apply(raw_aim(true), aim, state_of(), t0, &st);
+  CHECK(cmd.fire);
+  aim = aim_ok(5);
+  aim.tolerance_rad = tools::deg2rad(0.8);
+  set_errors_deg(aim, 0.0, 1.1);
+  cmd = fc2.apply(raw_aim(false), aim, state_of(), ms_after(t0, 260.0), &st);
+  CHECK(!cmd.fire);
+  CHECK(st.reason == FireReason::PitchErrorTooLarge);
+
+  FireController fc3(write_config("tol_cap_release_ok", seasky_config()));
+  fc3.set_allow_live_fire(true);
+  aim = aim_ok(5);
+  aim.tolerance_rad = tools::deg2rad(0.8);
+  cmd = fc3.apply(raw_aim(true), aim, state_of(), t0, &st);
+  CHECK(cmd.fire);
+  aim = aim_ok(5);
+  aim.tolerance_rad = tools::deg2rad(0.8);
+  set_errors_deg(aim, 0.0, 0.9);
+  cmd = fc3.apply(raw_aim(false), aim, state_of(), ms_after(t0, 260.0), &st);
+  CHECK(cmd.fire);
+  CHECK(st.reason == FireReason::Firing);
+}
+
 // FireController 输出与 io::wdu::encode_aim 的 0x0000/0x0002/0x0006/0x0009 一致性。
 void test_encode_aim_consistency()
 {
   FireController fc(write_config("encode", seasky_config()));
+  fc.set_allow_live_fire(true);  // 测试显式武装；默认闭锁另测
   FireStatus st;
   const auto state = state_of();
   const auto t0 = Clock::now();
@@ -938,6 +1066,7 @@ void test_encode_aim_consistency()
   // keep_friction=false 时，无目标退回 0x0000 NO_FIRE/NO_TARGET。
   {
     FireController fc_no_keep(write_config("encode_no_keep", seasky_config(true, true, false)));
+  fc.set_allow_live_fire(true);  // 测试显式武装；默认闭锁另测
     AimDebug no_target;
     no_target.auto_fire = true;
     no_target.status = AimStatus::NoTarget;
@@ -965,6 +1094,8 @@ int main()
   test_abort_during_hold();
   test_temp_lost_and_target_switch();
   test_custom_config_and_min_on_zero();
+  test_live_fire_interlock_and_safe_tracking();
+  test_tolerance_cap_from_aimer();
   test_encode_aim_consistency();
 
   for (const auto & path : g_temp_configs) std::remove(path.c_str());

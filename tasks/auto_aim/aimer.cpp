@@ -50,6 +50,11 @@ Aimer::Aimer(const std::string & config_path)
   second_tolerance_ = tools::deg2rad(tools::read<double>(aimer, "second_tolerance", 2.0));
   judge_distance_ = tools::read<double>(aimer, "judge_distance", 2.0);
   air_resistance_k_ref_ = tools::read<double>(aimer, "air_resistance_k", 0.0);
+  bullet_speed_override_ = tools::read<double>(aimer, "bullet_speed_override", 0.0);
+  if (!std::isfinite(bullet_speed_override_) || bullet_speed_override_ < 10.0 ||
+      bullet_speed_override_ > 40.0) {
+    bullet_speed_override_ = 0.0;
+  }
 
   // 赛场环境：输入当前温度/气压，按干空气密度修正参考 k。
   // 参考环境默认 20 degC / 101.325 kPa；k_ref 应在这个环境下标定。
@@ -94,10 +99,30 @@ Aimer::Aimer(const std::string & config_path)
     relative_angles_ ? "relative" : "absolute", temp_lost_lead_, max_lead_m_, air_resistance_k_);
   tools::logger()->info(
     "[Aimer] air: T={:.1f}C P={:.2f}kPa rho={:.4f}kg/m3, ref=({:.1f}C,{:.2f}kPa,rho={:.4f}), "
-    "k_ref={:.4f} -> k={:.4f} 1/s",
+    "k_ref={:.4f} -> k={:.4f} 1/s, bullet_speed_override={:.2f} m/s",
     air_temperature_c, air_pressure_kpa, air_density, reference_temperature_c,
-    reference_pressure_kpa, reference_air_density, air_resistance_k_ref_, air_resistance_k_);
+    reference_pressure_kpa, reference_air_density, air_resistance_k_ref_, air_resistance_k_,
+    bullet_speed_override_);
 }
+
+void Aimer::set_pitch_offset_deg(double deg)
+{
+  if (!std::isfinite(deg)) return;
+  // 现场标定只允许小范围俯仰偏置；限幅 ±5°，避免误操作把炮口抬/压过头。
+  deg = std::clamp(deg, -5.0, 5.0);
+  pitch_offset_ = tools::deg2rad(deg);
+}
+
+double Aimer::pitch_offset_deg() const { return tools::rad2deg(pitch_offset_); }
+
+void Aimer::set_yaw_offset_deg(double deg)
+{
+  if (!std::isfinite(deg)) return;
+  deg = std::clamp(deg, -5.0, 5.0);
+  yaw_offset_ = tools::deg2rad(deg);
+}
+
+double Aimer::yaw_offset_deg() const { return tools::rad2deg(yaw_offset_); }
 
 io::Command Aimer::aim(
   const std::list<Target> & targets, const io::GimbalState & state,
@@ -126,9 +151,13 @@ io::Command Aimer::aim(
 
   // 弹速来自下位机；异常值（0、负数、明显不可能）退回 25 m/s。
   // 真实弹速应通过测速仪/弹道试验标定，不能长期用默认值。
-  const double bullet_speed = (state.bullet_speed > 10.0 && state.bullet_speed < 40.0)
-                                ? state.bullet_speed
-                                : 25.0;
+  // 弹速：优先使用标定覆盖值（>0），否则用下位机上报；异常值退回 25 m/s。
+  // 注意当前下位机 0x0002 的 bullet_speed 固定为 30（未测速），实弹低弹/偏高时
+  // 应通过 `aimer.bullet_speed_override` 做弹道标定，而不是修改下位机常量。
+  const double bullet_speed =
+    bullet_speed_override_ > 0.0
+      ? bullet_speed_override_
+      : ((state.bullet_speed > 10.0 && state.bullet_speed < 40.0) ? state.bullet_speed : 25.0);
   dbg->bullet_speed_mps = bullet_speed;
   dbg->air_resistance_k = air_resistance_k_;
   dbg->target_distance_m = target.distance();

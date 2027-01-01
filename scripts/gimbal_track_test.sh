@@ -85,8 +85,9 @@ usage() {
            会发送 pitch ±6°、yaw ±6° 单帧并打印下位机 C 板 yaw/pitch 变化。
   preview  只读浏览器实时预览，不发 0x0001；无下位机串口时自动用 mock 云台（不打开串口）。
   track    浏览器预览 + 真实下位机控制；启动时只读，按 Enter 启用/停止发送，q 退出。
-           默认强制 aimer.auto_fire=false（绝不主动发 AUTO_FIRE）；确认安全且要验证
-           真实开火时才加 --allow-fire（要求配置中 aimer.auto_fire=true）。
+           默认安全跟踪（--tracking-only）：只发 NO_FIRE，云台跟踪、摩擦轮 OFF、拨弹停；
+           绝不发 AUTO_AIM/AUTO_FIRE。确认安全且要验证真实开火时才加 --allow-fire
+           （要求配置中 aimer.auto_fire=true）。若下位机离开 AUTO_AIM，脚本立即撤防退出。
 
 常用选项:
   --pitch-sign normal|invert  默认 invert。
@@ -96,11 +97,13 @@ usage() {
   --pulse SEC                 仅 track：按 Enter 后只发送 SEC 秒再自动停止，适合方向复现
                               或开火短脉冲验证（如 --allow-fire --pulse 0.3）。
   --allow-fire                允许真实开火（默认关闭）。
-                              关闭时强制要求 aimer.auto_fire=false，绝不发送 AUTO_FIRE；
-                              开启时要求配置 aimer.auto_fire=true 并打印安全警告；
-                              实际 AUTO_FIRE 由 FireController 按 min_on_ms 与
-                              release/abort 容差门控；强烈建议首次配合
-                              --pulse 0.2~0.5 做短脉冲验证。
+                              关闭时强制要求 aimer.auto_fire=false，只发 NO_FIRE（安全跟踪）；
+                              开启时要求配置 aimer.auto_fire=true，并额外向 preview 传
+                              --allow-fire；实际 AUTO_FIRE 仍由 FireController 按
+                              min_on_ms 与 release/abort 容差门控；首次强烈建议
+                              --pulse 0.2~0.5 短脉冲验证。
+                              安全红线：VRA 不是开火时必须在最左；SWA 手放可上拨；
+                              SWB 上拨不是停火；跟踪/调参一律清空供弹管，实弹只用于开火验证。
   --duration SEC              仅 preview：运行 SEC 秒后自动退出；0=手动 Ctrl-C。
   --config FILE               YAML 配置，默认 configs/sentry_test.yaml。
   --port PORT                 浏览器预览端口，默认 8765。
@@ -120,7 +123,8 @@ usage() {
        ./scripts/gimbal_track_test.sh track --pitch-sign invert --send-hz 60
   5) 真实开火验证（先确认方向/符号与靶子安全；配置中 aimer.auto_fire 必须为 true）：
        ./scripts/gimbal_track_test.sh track --pitch-sign invert --allow-fire --pulse 0.3
-     注意：--allow-fire 会真实发送 AUTO_FIRE (0x0009)；默认 off 时强制 auto_fire=false。
+     注意：--allow-fire 会真实发送 AUTO_FIRE (0x0009)；默认 off 时只发 NO_FIRE 安全跟踪。
+     警告：手动模式（下位机 IDLE）下 VRA 右区可直接连发，SWB 上拨不能停火；VRA 平时必须最左。
 EOF
 }
 
@@ -543,6 +547,13 @@ start_services() {
   if [ "$MODE" = "track" ]; then
     preview_args+=( --send-flag "$SEND_FLAG" --send-hz "$SEND_HZ" )
     [ "$PITCH_SIGN" = "invert" ] && preview_args+=( --invert-pitch )
+    # 安全：默认 track 只发 NO_FIRE 安全跟踪（云台跟踪，摩擦轮/拨弹停）；
+    # 只有显式 --allow-fire 才允许 AUTO_AIM/AUTO_FIRE（且配置 auto_fire=true）。
+    if [ "$ALLOW_FIRE" -eq 1 ]; then
+      preview_args+=( --allow-fire )
+    else
+      preview_args+=( --tracking-only )
+    fi
   fi
 
   (
@@ -607,6 +618,8 @@ run_check() {
   fi
   check_no_services
   echo "[gimbal-test] 单帧轴检查：请确认 SWA/SWB 已接管（active=1），云台周围安全。"
+  echo "[gimbal-test] 安全：检查只发 AUTO_AIM（不发 AUTO_FIRE），但手动模式下 VRA 右区仍可直接连发！"
+  echo "[gimbal-test] 务必清空供弹管/弹匣、VRA 最左、手放 SWA；SWB 上拨不是停火。"
   echo "[gimbal-test] 将发送 pitch ±6°、yaw ±6° 单帧，并打印 C 板姿态变化。"
   python3 "$AXIS_HELPER" --port "$port"
 }
@@ -640,8 +653,10 @@ run_track() {
   if [ "$ALLOW_FIRE" -eq 1 ]; then
     echo "开火已允许（--allow-fire）：aimer.auto_fire=true，FireController 会在进入容差后发送 AUTO_FIRE (0x0009，至少保持 min_on_ms)！"
     echo "首次请优先用 --pulse 0.2~0.5 短脉冲；异常立即上拨 SWA，或按 Ctrl-C。"
+    echo "安全：实弹前必须清场、手放 SWA、VRA 先拧到最左；SWB 上拨不是停火！"
   else
-    echo "开火已禁用：aimer.auto_fire=false，只会发送 AUTO_AIM 瞄准帧。"
+    echo "开火已禁用：安全跟踪（--tracking-only），只发 NO_FIRE（0x0000）；摩擦轮 OFF、拨弹停；云台仍跟踪。"
+    echo "    绝不发送 AUTO_AIM/AUTO_FIRE；仍须清空供弹管并保持 VRA 最左，防止手动模式误开火。"
   fi
   echo "方向判据：靶子在画面下方时，正确跟踪 = 云台向下追（靶子在画面中向上回中）。"
   echo "          若你看到云台向上 → 当前发送的 pitch 符号反了。"
@@ -664,6 +679,14 @@ run_track() {
     status="$(latest_status)"
     echo
     echo "下位机 mode=${mode:-?} | ${status:-<等待第一帧>}"
+    if [ "$send_enabled" -eq 1 ] && [ "$mode" != "1" ]; then
+      # 离开 AUTO_AIM 立即撤防并退出：IDLE/手动下 VRA 右区可直接连发，绝不能保持“发送中”。
+      rm -f "$SEND_FLAG"
+      send_enabled=0
+      echo "!! 下位机离开 AUTO_AIM（mode=${mode:-?}）：已立即停止发送；不再自动恢复。" >&2
+      echo "!! 手动模式 VRA 右区=连发；请保持 VRA 最左 / 上拨 SWA；SWB 上拨不是停火。" >&2
+      break
+    fi
     if [ "$send_enabled" -eq 1 ]; then
       if ! read -r -p "[Enter] 停止发送，[q] 退出 > " ans; then break; fi
     else
@@ -688,6 +711,8 @@ run_track() {
       if [ "$ALLOW_FIRE" -eq 1 ]; then
         echo "开火已允许：下位机可能收到 AUTO_FIRE (0x0009)；异常请上拨 SWA 或按 Enter 停止。"
       fi
+      echo "安全：保持 VRA 最左；手放 SWA；SWB 上拨不是停火（手动 VRA/SWD 会直接控制发射）！"
+      echo "发送期间若下位机离开 AUTO_AIM，脚本会立即撤防退出。"
       echo "异常请立即上拨 SWA，或再按 Enter 停止。"
       if [ "$PULSE" -gt 0 ]; then
         sleep "$PULSE"

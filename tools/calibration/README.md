@@ -52,6 +52,19 @@ python3 tools/calibration/calibration_ui.py \
 保存的是全分辨率无损 PNG（`camera.rotate_180` 已应用），页面不裁切、不压缩保存结果。
 `--max` 到了会自动结束采集；也可以随时按 Q 提前结束。
 
+### 拍 YOLO 数据集（同一窗口的 dataset 模式）
+
+同一套页面/协议也用于装甲板数据集采集；加 `--mode dataset` 会把标题/提示换成数据集
+拍摄清单并隐藏 ChArUco 参考图，保存/撤销/预览逻辑完全相同。推荐直接用一键脚本：
+
+```bash
+./scripts/capture_dataset.sh --name 20261230_lab --max 800 --port 8766
+```
+
+它默认使用 `configs/sentry_dataset_capture.yaml`（当前室内 40 fps/16 ms/12 dB）并创建
+`data/dataset/<name>/{images,labels,config_used.yaml,SESSION.txt,logs}`；详细曝光/拍摄/
+标注注意事项见 [装甲板数据集采集指南](../../docs/装甲板数据集采集指南.md)。
+
 ## 脚本
 
 - `make_charuco_board.py`：按纸张、格数、格边长生成 600 dpi PNG + PDF；默认 9×7、27 mm、A4。

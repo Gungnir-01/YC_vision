@@ -52,6 +52,11 @@ struct DebugOverlay
   int tx_target_state = -1;        // 最近一次发送的 target_state
   bool heartbeat_enabled = false;
   bool heartbeat_active = false;
+
+  // 安全状态：手动模式（下位机 IDLE，VRA/SWD 可直接开火）、安全跟踪、开火闸。
+  bool manual_mode = false;       // true: 下位机不在 AUTO_AIM；上位机不发送；手动 VRA/SWD 可开火
+  bool safe_tracking = false;     // true: --tracking-only，仅 NO_FIRE（摩擦轮 OFF/拨弹停）
+  bool live_fire_armed = false;   // true: 显式 --allow-fire 且配置 auto_fire=true
 };
 
 // 在 img 上绘制：
